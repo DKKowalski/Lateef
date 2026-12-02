@@ -2,6 +2,7 @@ import { domCommand } from './dom.js';
 import { presenceCommand } from './presence.js';
 import { createDeparture, chromePage, isWebPage } from './departure.js';
 import { createCustody, usable } from './custody.js';
+import { createTabSessions } from './tab-session.js';
 
 let socket, reconnecting = false, backoff = 1000, sessions = [], status = 'Disconnected';
 let heartbeat;
@@ -46,7 +47,7 @@ async function loaded(tabId) {
   const end = Date.now() + 10000;
   while (Date.now() < end) {
     const tab = await chrome.tabs.get(tabId);
-    if (full.dialogs.has(tabId)) return { ...metadata(tab), loading: tab.status !== 'complete', ...dialogNote(tabId) };
+    if (tabSessions.dialog(tabId)) return { ...metadata(tab), loading: tab.status !== 'complete', ...dialogNote(tabId) };
     if (tab.status === 'complete') return { ...metadata(tab), loading: false };
     await new Promise(resolve => setTimeout(resolve, 100));
   }
@@ -72,88 +73,56 @@ async function listDownloads(sessionId) {
 
 // Full control: screenshots, real input, scripts and logs through Chrome's debugger. Only the full control build has the
 // permission, the person must switch it on in the popup, and it attaches to a tab only when a tool first needs it.
-const full = { attached: new Set(), logs: new Map(), requests: new Map(), scale: new Map(), dialogs: new Map() };
-// A JavaScript dialog (alert, confirm, prompt, or "Leave site?" from beforeunload) freezes the page until answered,
-// so every call is told about it instead of hanging. Only tabs Lateef's debugger is attached to report them.
+// Everything about one tab's debugger connection, dialogs included: see tab-session.js. A "Leave site?" prompt opening
+// is passed on to Page Departure, which gives the person their tab back.
+const tabSessions = createTabSessions({ debugger: chrome.debugger, storage: chrome.storage.local, scripting: chrome.scripting,
+  onDialogOpened: (tabId, type) => { departure.dialogOpened(tabId, type).catch(() => {}); } });
+// Every call on a tab held by a dialog is told about it, with what to do next, instead of hanging.
 const dialogNote = tabId => {
-  const open = full.dialogs.get(tabId);
+  const open = tabSessions.dialog(tabId);
   return open ? { dialog: open, next: open.type === 'beforeunload'
     ? 'The page asks before leaving because of unsaved changes. browser_dialog action:"dismiss" stays and keeps them; "accept" leaves and discards them.'
     : 'Answer it with browser_dialog action:"accept" or "dismiss" before anything else.' } : {};
 };
 // Leaving an agent's page without stealing the person's focus or losing their unsaved work: see departure.js.
-const departure = createDeparture({ tabs: chrome.tabs, page: chromePage(chrome.scripting), isAgentTab: custody.isAgentTab, hasDialog: tabId => full.dialogs.has(tabId) });
+const departure = createDeparture({ tabs: chrome.tabs, page: chromePage(chrome.scripting), isAgentTab: custody.isAgentTab, hasDialog: tabId => tabSessions.dialog(tabId) !== null });
 const UNSAVED = 'The page has unsaved changes, so Lateef left it as it is (Chrome would bring the tab to the front to ask). Ask the person; repeat with discard:true only if they agree to lose the changes.';
-async function fullState() { return { available: !!chrome.debugger, on: !!chrome.debugger && (await chrome.storage.local.get('fullControl')).fullControl === true }; }
-async function attach(tabId) {
-  const state = await fullState();
-  if (!state.available) fail('FULL_CONTROL_UNAVAILABLE', 'This tool needs the Lateef full control extension. Run "lateef extension --full", load that folder at chrome://extensions and pair it.');
-  if (!state.on) fail('FULL_CONTROL_OFF', 'Full control is switched off. Ask the person to turn it on in the Lateef popup.');
-  if (full.attached.has(tabId)) return;
-  try { await chrome.debugger.attach({ tabId }, '1.3'); } catch (error) { if (!/already attached/i.test(error.message)) fail('DEBUGGER_BUSY', 'Chrome could not attach to this tab: ' + error.message); }
-  full.attached.add(tabId); full.logs.set(tabId, []); full.requests.set(tabId, []);
-  // Page.enable never answers while a dialog that opened before attaching is showing, so none of these may wait long.
-  const settle = request => Promise.race([request.catch(() => {}), new Promise(resolve => setTimeout(resolve, 2000))]);
-  for (const domain of ['Runtime.enable', 'Log.enable', 'Network.enable', 'Page.enable']) await settle(chrome.debugger.sendCommand({ tabId }, domain));
-  // Lets a background tab behave as if focused, so typing and focus-dependent widgets work without activating it.
-  await chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
-}
-async function detach(tabId) { if (!full.attached.delete(tabId)) return; full.dialogs.delete(tabId); full.logs.delete(tabId); full.requests.delete(tabId); full.scale.delete(tabId); await chrome.debugger?.detach({ tabId }).catch(() => {}); }
-const cdp = (tabId, method, params) => Promise.race([chrome.debugger.sendCommand({ tabId }, method, params), new Promise((_, reject) => setTimeout(() => reject(Object.assign(new Error(`Chrome did not answer ${method} in time.`), { code: 'CDP_TIMEOUT' })), 10000))]);
-const keep = (list, entry) => { list.push(entry); if (list.length > 300) list.shift(); };
 chrome.tabs.onActivated.addListener(info => departure.tabActivated(info));
-chrome.debugger?.onEvent.addListener((source, method, params) => {
-  const logs = full.logs.get(source.tabId), requests = full.requests.get(source.tabId); if (!logs) return;
-  if (method === 'Page.javascriptDialogOpening') {
-    full.dialogs.set(source.tabId, { type: params.type, message: String(params.message || '').slice(0, 500), ...(params.type === 'prompt' ? { defaultPrompt: String(params.defaultPrompt || '').slice(0, 200) } : {}) });
-    departure.dialogOpened(source.tabId, params.type).catch(() => {}); // Chrome switched to the tab to show "Leave site?"
-    return;
-  }
-  if (method === 'Page.javascriptDialogClosed') { full.dialogs.delete(source.tabId); return; }
-  if (method === 'Runtime.consoleAPICalled') keep(logs, { level: params.type, text: params.args.map(arg => arg.value !== undefined ? String(arg.value) : arg.description || arg.type).join(' ').slice(0, 1000) });
-  else if (method === 'Runtime.exceptionThrown') keep(logs, { level: 'exception', text: String(params.exceptionDetails.exception?.description || params.exceptionDetails.text).slice(0, 1000) });
-  else if (method === 'Log.entryAdded') keep(logs, { level: params.entry.level, text: String(params.entry.text).slice(0, 1000), ...(params.entry.url ? { url: params.entry.url } : {}) });
-  else if (method === 'Network.requestWillBeSent') keep(requests, { id: params.requestId, method: params.request.method, url: params.request.url.slice(0, 500), type: params.type });
-  else if (method === 'Network.responseReceived') { const entry = requests.findLast(r => r.id === params.requestId); if (entry) { entry.status = params.response.status; entry.mime = params.response.mimeType; } }
-  else if (method === 'Network.loadingFailed') { const entry = requests.findLast(r => r.id === params.requestId); if (entry) entry.failed = params.errorText; }
-});
-chrome.debugger?.onDetach.addListener(source => { full.attached.delete(source.tabId); full.dialogs.delete(source.tabId); full.logs.delete(source.tabId); full.requests.delete(source.tabId); });
 const KEYS = { Enter: [13, '\r'], Tab: [9], Escape: [27], Backspace: [8], Delete: [46], ArrowUp: [38], ArrowDown: [40], ArrowLeft: [37], ArrowRight: [39], Home: [36], End: [35], PageUp: [33], PageDown: [34], ' ': [32, ' '] };
 async function fullCommand(tab, method, params) {
   const tabId = tab.id;
   if (method === 'screenshot') {
-    const view = (await cdp(tabId, 'Runtime.evaluate', { expression: '({w:innerWidth,h:innerHeight,d:devicePixelRatio,x:scrollX,y:scrollY,full:document.documentElement.scrollHeight})', returnByValue: true })).result.value;
+    const view = (await tabSessions.send(tabId, 'Runtime.evaluate', { expression: '({w:innerWidth,h:innerHeight,d:devicePixelRatio,x:scrollX,y:scrollY,full:document.documentElement.scrollHeight})', returnByValue: true })).result.value;
     // One image pixel per CSS pixel, so coordinates read off the image are the ones browser_input takes.
     // Lateef's own chip and flag are hidden for the capture, so the agent sees the page as it is.
     const marker = hidden => chrome.scripting.executeScript({ target: { tabId }, world: 'ISOLATED', func: hide => document.querySelector('html > lateef-presence')?.style.setProperty('visibility', hide ? 'hidden' : 'visible', 'important'), args: [hidden] }).catch(() => {});
     // Capped at 1280 on the long edge: larger images are shrunk by model providers anyway, which would put every
     // coordinate off. browser_input converts from this image's pixels, so the model can point at what it sees.
-    const scale = Math.min(1, Number(params.scale) > 0 ? Number(params.scale) : 1, 1280 / Math.max(view.w, view.h)); full.scale.set(tabId, scale);
+    const scale = Math.min(1, Number(params.scale) > 0 ? Number(params.scale) : 1, 1280 / Math.max(view.w, view.h)); tabSessions.setScale(tabId, scale);
     let quality = 60, shot;
     await marker(true);
-    try { for (;;) { shot = await cdp(tabId, 'Page.captureScreenshot', { format: 'jpeg', quality, clip: { x: view.x, y: view.y, width: view.w, height: view.h, scale: scale / view.d } }); if (shot.data.length < 700000 || quality <= 20) break; quality -= 20; } }
+    try { for (;;) { shot = await tabSessions.send(tabId, 'Page.captureScreenshot', { format: 'jpeg', quality, clip: { x: view.x, y: view.y, width: view.w, height: view.h, scale: scale / view.d } }); if (shot.data.length < 700000 || quality <= 20) break; quality -= 20; } }
     finally { await marker(false); }
     return { image: shot.data, mimeType: 'image/jpeg', width: Math.round(view.w * scale), height: Math.round(view.h * scale), scale, viewport: { width: view.w, height: view.h }, scrollY: Math.round(view.y), pageHeight: view.full, title: tab.title, url: tab.url };
   }
   if (method === 'evaluate') {
-    const out = await cdp(tabId, 'Runtime.evaluate', { expression: String(params.code), awaitPromise: true, returnByValue: true, userGesture: true, timeout: 8000 });
+    const out = await tabSessions.send(tabId, 'Runtime.evaluate', { expression: String(params.code), awaitPromise: true, returnByValue: true, userGesture: true, timeout: 8000 });
     if (out.exceptionDetails) fail('PAGE_ERROR', String(out.exceptionDetails.exception?.description || out.exceptionDetails.text).slice(0, 1000));
     const text = out.result.value === undefined ? String(out.result.description ?? 'undefined') : JSON.stringify(out.result.value);
     return { type: out.result.type, value: text.slice(0, 20000), truncated: text.length > 20000 };
   }
   if (method === 'console' || method === 'network') {
-    const list = (method === 'console' ? full.logs : full.requests).get(tabId) || [];
     let pattern; try { pattern = params.pattern ? new RegExp(params.pattern, 'i') : null; } catch { fail('BAD_PATTERN', 'pattern is not a valid regular expression.'); }
+    const list = tabSessions.entries(tabId, method, { clear: !!params.clear });
     const shown = list.filter(entry => !pattern || pattern.test(method === 'console' ? entry.text : entry.url)).slice(-Math.min(params.limit || 50, 200)).map(({ id, ...entry }) => entry);
-    if (params.clear) list.length = 0;
-    return { [method === 'console' ? 'messages' : 'requests']: shown, held: list.length, note: 'Collected since full control first touched this tab.' };
+    return { [method === 'console' ? 'messages' : 'requests']: shown, held: params.clear ? 0 : list.length, note: 'Collected since full control first touched this tab.' };
   }
   // input
   // Coordinates arrive in the pixels of this tab's latest screenshot unless units is "css".
-  const k = params.units === 'css' ? 1 : full.scale.get(tabId) || 1;
+  const k = params.units === 'css' ? 1 : tabSessions.scale(tabId);
   const { action } = params, at = { x: Number(params.x) / k, y: Number(params.y) / k }, needsPoint = ['click', 'double_click', 'right_click', 'move', 'drag'].includes(action);
   if (needsPoint && !(Number.isFinite(at.x) && Number.isFinite(at.y))) fail('BAD_INPUT', 'This action needs x and y in CSS pixels, as read from a screenshot.');
-  const mouse = (type, extra = {}) => cdp(tabId, 'Input.dispatchMouseEvent', { type, x: at.x, y: at.y, ...extra });
+  const mouse = (type, extra = {}) => tabSessions.send(tabId, 'Input.dispatchMouseEvent', { type, x: at.x, y: at.y, ...extra });
   if (needsPoint) await presence(tabId, 'point', { method: 'input', at, shared: false });
   if (action === 'move') { await mouse('mouseMoved'); return { moved: at }; }
   if (action === 'click' || action === 'right_click' || action === 'double_click') {
@@ -165,13 +134,13 @@ async function fullCommand(tab, method, params) {
   if (action === 'drag') {
     const to = { x: Number(params.toX) / k, y: Number(params.toY) / k }; if (!(Number.isFinite(to.x) && Number.isFinite(to.y))) fail('BAD_INPUT', 'drag needs toX and toY.');
     await mouse('mouseMoved'); await mouse('mousePressed', { button: 'left', clickCount: 1 });
-    for (let step = 1; step <= 8; step++) await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x + (to.x - at.x) * step / 8, y: at.y + (to.y - at.y) * step / 8, button: 'left', buttons: 1 });
-    await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: to.x, y: to.y, button: 'left', clickCount: 1 });
+    for (let step = 1; step <= 8; step++) await tabSessions.send(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x + (to.x - at.x) * step / 8, y: at.y + (to.y - at.y) * step / 8, button: 'left', buttons: 1 });
+    await tabSessions.send(tabId, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: to.x, y: to.y, button: 'left', clickCount: 1 });
     return { dragged: { from: at, to } };
   }
   if (action === 'scroll') {
-    const view = (await cdp(tabId, 'Runtime.evaluate', { expression: '({w:innerWidth,h:innerHeight})', returnByValue: true })).result.value;
-    await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x: Number.isFinite(at.x) ? at.x : view.w / 2, y: Number.isFinite(at.y) ? at.y : view.h / 2, deltaX: Number(params.deltaX) || 0, deltaY: Number(params.deltaY) || 0 });
+    const view = (await tabSessions.send(tabId, 'Runtime.evaluate', { expression: '({w:innerWidth,h:innerHeight})', returnByValue: true })).result.value;
+    await tabSessions.send(tabId, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x: Number.isFinite(at.x) ? at.x : view.w / 2, y: Number.isFinite(at.y) ? at.y : view.h / 2, deltaX: Number(params.deltaX) || 0, deltaY: Number(params.deltaY) || 0 });
     return { scrolled: { deltaX: Number(params.deltaX) || 0, deltaY: Number(params.deltaY) || 0 } };
   }
   if (action === 'type' || action === 'key') {
@@ -181,7 +150,7 @@ async function fullCommand(tab, method, params) {
       return document.hasFocus() && at?.matches?.('input[type=password]') === true;
     } }).catch(() => null);
     const secret = frames ? frames.some(frame => frame?.result === true)
-      : (await cdp(tabId, 'Runtime.evaluate', { expression: 'document.activeElement?.matches?.("input[type=password]")===true', returnByValue: true })).result.value;
+      : (await tabSessions.send(tabId, 'Runtime.evaluate', { expression: 'document.activeElement?.matches?.("input[type=password]")===true', returnByValue: true })).result.value;
     if (secret) fail('SENSITIVE_INPUT', 'Password fields are not typed into. Ask the person to enter it.');
   }
   if (action === 'type') {
@@ -189,8 +158,8 @@ async function fullCommand(tab, method, params) {
     // without sending. newline:"Enter" for editors that make paragraphs on Enter and never send on it.
     const text = String(params.text ?? ''), lines = text.split('\n'), [code] = KEYS.Enter, shift = params.newline !== 'Enter' ? 8 : 0;
     for (const [index, line] of lines.entries()) {
-      if (line) await cdp(tabId, 'Input.insertText', { text: line });
-      if (index < lines.length - 1) for (const type of ['rawKeyDown', 'char', 'keyUp']) await cdp(tabId, 'Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: code, modifiers: shift, ...(type === 'char' ? { text: '\r' } : {}) });
+      if (line) await tabSessions.send(tabId, 'Input.insertText', { text: line });
+      if (index < lines.length - 1) for (const type of ['rawKeyDown', 'char', 'keyUp']) await tabSessions.send(tabId, 'Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: code, modifiers: shift, ...(type === 'char' ? { text: '\r' } : {}) });
     }
     return { typed: text.length, lines: lines.length };
   }
@@ -202,7 +171,7 @@ async function fullCommand(tab, method, params) {
     const event = { key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code, modifiers, code: KEYS[key] ? (key === ' ' ? 'Space' : key) : /[a-z]/i.test(key) ? 'Key' + key.toUpperCase() : /\d/.test(key) ? 'Digit' + key : '' };
     // Chrome on macOS does not turn simulated Meta+A into Select All; editing shortcuts need the command named.
     const command = modifiers & 6 && !(modifiers & 1) ? { a: 'selectAll', c: 'copy', x: 'cut', v: 'paste', z: modifiers & 8 ? 'redo' : 'undo', y: 'redo' }[key.toLowerCase()] : undefined;
-    await cdp(tabId, 'Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...event, ...(text ? { text } : {}), ...(command ? { commands: [command] } : {}) }); await cdp(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', ...event });
+    await tabSessions.send(tabId, 'Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...event, ...(text ? { text } : {}), ...(command ? { commands: [command] } : {}) }); await tabSessions.send(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', ...event });
     return { key: params.key };
   }
   fail('BAD_INPUT', 'action must be click, double_click, right_click, move, drag, scroll, type or key.');
@@ -253,7 +222,7 @@ async function dispatch(sessionId, method, params) {
     // In parallel, so many tabs still finish inside the deadline. A page that would ask, or could not say, is kept as an orphan.
     const mine = await custody.held(sessionId), outcomes = {};
     await Promise.all(mine.map(async ({ tabId, created }) => { outcomes[tabId] = created ? await departure.leave(tabId, { how: 'close', careful: true }) : 'left'; }));
-    for (const { tabId, created } of mine) if (outcomes[tabId] === 'left') { await detach(tabId); if (!created) await presence(tabId, 'remove'); }
+    for (const { tabId, created } of mine) if (outcomes[tabId] === 'left') { await tabSessions.detach(tabId); if (!created) await presence(tabId, 'remove'); }
     const kept = (await chrome.storage.session.get('downloads')).downloads || {}; if (kept[sessionId]) { delete kept[sessionId]; await chrome.storage.session.set({ downloads: kept }); }
     await custody.endSession(sessionId, outcomes); return { closed: true };
   }
@@ -272,7 +241,7 @@ async function dispatch(sessionId, method, params) {
       await custody.closable(sessionId, params.tabId);
       const outcome = await departure.leave(params.tabId, { how: 'close', discard: params.discard === true });
       if (outcome === 'left') { await custody.closed(params.tabId); return { closed: params.tabId }; }
-      return { closed: false, tabId: params.tabId, ...(full.dialogs.has(params.tabId) ? dialogNote(params.tabId) : outcome === 'unsaved' ? { unsaved: true, next: UNSAVED } : { next: 'The page did not close; it is probably showing "Leave site?" for unsaved changes. Ask the person to answer it.' }) };
+      return { closed: false, tabId: params.tabId, ...(tabSessions.dialog(params.tabId) ? dialogNote(params.tabId) : outcome === 'unsaved' ? { unsaved: true, next: UNSAVED } : { next: 'The page did not close; it is probably showing "Leave site?" for unsaved changes. Ask the person to answer it.' }) };
     }
     if (params.action === 'adopt') {
       // Tabs left by a session that ended without closing them (its process was killed, or a tab kept unsaved changes).
@@ -285,25 +254,17 @@ async function dispatch(sessionId, method, params) {
   }
   const tab = await custody.claim(sessionId, params.tabId), shared = !(await custody.isAgentTab(tab.id));
   if (method === 'dialog') {
-    await attach(tab.id);
-    if (!full.dialogs.has(tab.id)) await new Promise(resolve => setTimeout(resolve, 300)); // a dialog already open is reported on attach
-    const open = full.dialogs.get(tab.id), action = params.action || 'status';
-    if (!open) {
-      // A dialog that opened before Lateef attached cannot be seen or answered, but it freezes the page, which can be.
-      const answered = await Promise.race([chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, func: () => true }).then(() => true, () => true), new Promise(resolve => setTimeout(() => resolve(false), 1500))]);
-      if (!answered) return { tabId: tab.id, dialog: null, frozen: true, next: 'The page is frozen, probably by a dialog that opened before full control attached. Ask the person to switch to the tab and answer it.' };
-    }
-    if (action === 'status') return { tabId: tab.id, dialog: open || null };
-    if (!['accept', 'dismiss'].includes(action)) fail('BAD_ACTION', 'Use status, accept or dismiss.');
-    if (!open) fail('NO_DIALOG', 'No dialog is open on this tab.');
-    await cdp(tab.id, 'Page.handleJavaScriptDialog', { accept: action === 'accept', ...(open.type === 'prompt' && params.promptText !== undefined ? { promptText: String(params.promptText) } : {}) });
-    full.dialogs.delete(tab.id);
+    const answered = await tabSessions.answer(tab.id, params.action || 'status', params.promptText);
+    if (answered.frozen) return { tabId: tab.id, dialog: null, frozen: true, next: 'The page is frozen, probably by a dialog that opened before full control attached. Ask the person to switch to the tab and answer it.' };
+    if (!answered.handled) return { tabId: tab.id, dialog: answered.dialog };
+    const { handled: action, dialog: open } = answered;
     // Leaving after "Leave site?" either closes the tab (a close was waiting) or carries on with the navigation.
     await new Promise(resolve => setTimeout(resolve, 300));
     if (!(await chrome.tabs.get(tab.id).catch(() => null))) { await custody.closed(tab.id); return { handled: action, dialog: open, closed: tab.id }; }
     return { handled: action, dialog: open, ...(await loaded(tab.id)) };
   }
-  if (full.dialogs.has(tab.id)) fail('DIALOG_OPEN', `The page is showing a ${full.dialogs.get(tab.id).type} dialog${full.dialogs.get(tab.id).message ? ': ' + JSON.stringify(full.dialogs.get(tab.id).message) : ''}. ${dialogNote(tab.id).next}`);
+  const blocking = tabSessions.dialog(tab.id);
+  if (blocking) fail('DIALOG_OPEN', `The page is showing a ${blocking.type} dialog${blocking.message ? ': ' + JSON.stringify(blocking.message) : ''}. ${dialogNote(tab.id).next}`);
   if (method === 'history') {
     if (!['back', 'forward', 'reload'].includes(params.action)) fail('BAD_ACTION', 'Use back, forward or reload.');
     watchDownloads(sessionId);
@@ -314,7 +275,7 @@ async function dispatch(sessionId, method, params) {
     await new Promise(resolve => setTimeout(resolve, 200)); return loaded(tab.id);
   }
   if (['screenshot', 'input', 'evaluate', 'console', 'network'].includes(method)) {
-    await attach(tab.id);
+    await tabSessions.attach(tab.id);
     // A reference instead of coordinates: aim at the element itself rather than at pixels read off a screenshot.
     if (method === 'input' && params.ref) {
       if (/^f\d+\./.test(params.ref)) fail('BAD_INPUT', 'Real input by reference works in the top document; for a frame, use coordinates from browser_screenshot.');
@@ -399,6 +360,10 @@ async function connect() {
     // Then re-read, so the socket uses whatever pairing and window are stored now, not what was read before the awaits.
     await custody.boundWindow().catch(() => null);
     config = await settings(); if (!config) { chrome.alarms.clear('reconnect'); return; }
+    // A WebSocket to a port nobody listens on is logged on chrome://extensions as an error every time it retries.
+    // A plain request is not, so ask first whether the companion is running, and wait quietly while it is not.
+    const listening = await fetch(`http://127.0.0.1:${config.port}/health`, { cache: 'no-store' }).then(response => response.ok, () => false);
+    if (!listening) { status = 'Disconnected'; setTimeout(() => connect(), backoff); backoff = Math.min(backoff * 2, 30000); return; }
     const connection = new WebSocket(`ws://127.0.0.1:${config.port}/extension`);
     socket = connection;
     // The broker must prove it holds this pairing before Lateef accepts a command from it; the token is never sent.
@@ -446,12 +411,9 @@ async function connect() {
 }
 
 async function popupMessage(msg) {
-  if (msg.type === 'status') { const config = await settings(); if (config) await custody.boundWindow().catch(() => {}); return { version: chrome.runtime.getManifest().version, status, windowId: (await settings())?.windowId, paired: !!config, sessions, presence: await presenceOn(), full: await fullState() }; }
+  if (msg.type === 'status') { const config = await settings(); if (config) await custody.boundWindow().catch(() => {}); return { version: chrome.runtime.getManifest().version, status, windowId: (await settings())?.windowId, paired: !!config, sessions, presence: await presenceOn(), full: await tabSessions.state() }; }
   if (msg.type === 'fullControl') {
-    if (!chrome.debugger) fail('FULL_CONTROL_UNAVAILABLE', 'This is the standard Lateef extension.');
-    await chrome.storage.local.set({ fullControl: !!msg.on });
-    if (!msg.on) for (const tabId of [...full.attached]) await detach(tabId);
-    return { fullControl: !!msg.on };
+    return { fullControl: await tabSessions.setFullControl(msg.on) };
   }
   if (msg.type === 'presence') {
     await chrome.storage.local.set({ presence: !!msg.on });
@@ -499,7 +461,7 @@ chrome.runtime.onStartup.addListener(connect);
 // A navigation or reload wipes the page, and the marker with it; put it back once the new document is ready.
 chrome.tabs.onUpdated.addListener((id, change) => { if (change.status === 'complete') custody.lookup(id).then(record => { if (record) presence(id, 'show', { shared: !record.created }); }).catch(() => {}); });
 chrome.runtime.onStartup.addListener(() => custody.all().then(badge).catch(() => {}));
-chrome.tabs.onRemoved.addListener(id => { full.attached.delete(id); full.dialogs.delete(id); full.logs.delete(id); full.requests.delete(id); });
+chrome.tabs.onRemoved.addListener(id => tabSessions.forget(id));
 chrome.tabs.onRemoved.addListener(id => { custody.closed(id).catch(() => {}); });
 // Do not hold service-worker module evaluation open on Chrome API callbacks.
 void connect();

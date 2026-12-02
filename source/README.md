@@ -4,7 +4,7 @@
 
 An independent MIT-licensed Chrome extension and local MCP companion for AI agents. Use an existing signed-in Chrome profile, an explicitly chosen window, and inactive agent tabs. No Claude executable, provider account, screenshots, desktop-control tools or debugger permission are required by the standard extension; the optional full control build adds Chrome's debugger permission for screenshots, real input and scripts.
 
-**0.2.0-beta.11 — developer beta.** The companion is on npm as `lateef`. The extension is loaded unpacked because it is not on the Chrome Web Store. macOS has everyday use; Linux and Windows pass the automated tests.
+**0.2.0-beta.12 — developer beta.** The companion is on npm as `lateef`. The extension is loaded unpacked because it is not on the Chrome Web Store. macOS has everyday use; Linux and Windows pass the automated tests.
 
 ## Install
 

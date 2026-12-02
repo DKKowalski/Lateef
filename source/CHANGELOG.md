@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0-beta.12
+
+Upgrading: update the companion and the extension together. To keep the pairing, replace the files in the folder Chrome already loads (`npx lateef@latest extension --full ~/lateef-extension-full`) and click reload on Lateef at chrome://extensions; loading a new folder installs a new, unpaired extension.
+
+- No more errors on chrome://extensions while the companion is not running. The extension now asks the companion's `/health` first with a plain request, which Chrome does not record, and retries quietly until it answers. Before, every reconnect attempt was recorded as a WebSocket error.
+- Full control forgets a tab's screenshot scale when the tab closes or Chrome drops the debugger, so coordinates on a later tab with the same ID are not scaled by an old screenshot.
+- Inside: full control's per-tab debugger state (attaching, commands, console and network records, screenshot scale, dialogs) lives in `extension/tab-session.js` (Debugger Tab Session), tested against a fake debugger (11 new tests).
+
 ## 0.2.0-beta.11
 
 Upgrading: update the companion and the extension together, then reload the extension.
