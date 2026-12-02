@@ -10,11 +10,15 @@ async function refresh() {
   // A background worker older than these popup files reports no (or another) version until the extension is reloaded.
   $('stale').hidden = state.version === manifest.version;
   $('state').textContent = state.paired ? state.status : 'Not paired';
-  $('detail').textContent = !state.paired ? '' : !connected ? 'Waiting for the Lateef companion. It starts with your AI client.' : here ? 'Agents work in this window.' : 'Agents work in another window.';
+  $('detail').textContent = !state.paired ? '' : !connected ? 'Waiting for the Lateef companion. It starts with your AI client.' : here ? (sessions.length ? (sessions.length === 1 ? 'Your AI client opens its own tabs here, in the background.' : `${sessions.length} AI clients open their own tabs here, in the background.`) : 'Agents work in this window.') : 'Agents work in another window.';
   $('status').dataset.state = connected ? 'ok' : state.paired ? 'warn' : 'off';
-  $('pair').hidden = state.paired; $('connected').hidden = !state.paired;
+  $('pair').hidden = state.paired; $('connected').hidden = !state.paired; $('disconnect').hidden = !state.paired;
   $('window').hidden = here || current.incognito || current.type !== 'normal'; $('presence').checked = state.presence !== false; $('full-row').hidden = !state.full?.available; $('full').checked = !!state.full?.on;
-  $('sharing').hidden = !connected || !sessions.length; $('idle').hidden = !connected || sessions.length > 0;
+  $('sharing').hidden = !connected || !sessions.length;
+  // With one client there is nothing to choose: name it on the button instead of showing a one-item list.
+  const single = sessions.length === 1;
+  $('sessions-label').hidden = $('sessions').hidden = single;
+  $('share').textContent = single ? `Share this tab with ${sessions[0].name}` : 'Share this tab'; $('idle').hidden = !connected || sessions.length > 0;
   const key = JSON.stringify(sessions.map(session => [session.id, session.name]));
   if (key !== listed) { // Rebuild only on change so an open menu is not reset by the periodic refresh.
     // One row per connected client, as radio buttons: usually there are one or two, so a menu only hides them.

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0-beta.13
+
+Upgrading: replace the files in the folder Chrome already loads (`npx lateef@latest extension --full ~/lateef-extension-full`) and click reload on Lateef at chrome://extensions. Only the popup changed, so the companion does not need restarting.
+
+- A quieter popup. The settings are switches in one grouped panel, the AI clients are one grouped list with the choice on the right, buttons give a small press, and Disconnect sits beside the version instead of as a red link.
+- The popup says plainly that every connected AI client opens its own tabs in this window. "Share this tab with" is only for handing over a tab you already have open. With one client connected there is nothing to choose, so the button names it: "Share this tab with claude-code".
+- Reduced motion keeps only fades and colour changes in the popup.
+
 ## 0.2.0-beta.12
 
 Upgrading: update the companion and the extension together. To keep the pairing, replace the files in the folder Chrome already loads (`npx lateef@latest extension --full ~/lateef-extension-full`) and click reload on Lateef at chrome://extensions; loading a new folder installs a new, unpaired extension.
