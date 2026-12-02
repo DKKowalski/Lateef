@@ -297,3 +297,17 @@ html{scroll-behavior:auto}
 .is-booped .boop,.boop.is-booped{transform:none}
 }
 @keyframes settle{from{opacity:.35}}
+
+/* Every tool, grouped: a quiet reference under the drawn gallery. */
+.tool-index{margin-top:48px;border-top:1px solid var(--line);padding-top:28px}
+.tool-index h3{margin:0 0 20px;font-size:20px;letter-spacing:-.01em}
+.tool-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:32px 48px}
+.tool-groups dl{margin:12px 0 0;display:grid;grid-template-columns:auto 1fr;gap:8px 14px;align-items:baseline}
+.tool-groups dt code{font:13px/1.4 "Geist Mono",ui-monospace,monospace;color:var(--ink);white-space:nowrap}
+.tool-groups dd{margin:0;color:var(--body);font-size:14px;line-height:1.45}
+.tool-index > .dim{margin:24px 0 0;font-size:14px}
+@media(max-width:560px){.tool-groups dl{grid-template-columns:1fr;gap:2px}.tool-groups dd{margin-bottom:8px}}
+
+.measured{margin:40px 0 0;max-width:62ch;color:var(--body);font-size:16px}
+.measured strong{color:var(--ink)}
+.measured a{color:var(--accent-ink);text-underline-offset:3px}
