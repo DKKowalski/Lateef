@@ -13,7 +13,7 @@ const pkg=JSON.parse(await readFile(join(root,'package.json'),'utf8'));
 // A fresh run directory avoids overwriting a review the user may have opened.
 const output=join(root,'artifacts','review',`${pkg.name}-${pkg.version}-${Date.now()}`);
 const source=join(output,'source');await mkdir(source,{recursive:true});
-const allow=['package.json','package-lock.json','.gitignore','README.md','LICENSE','PRIVACY.md','SECURITY.md','CONTRIBUTING.md','CHANGELOG.md','MOTION_GUIDE.md','AGENTS.md','bin','src','extension','test','brand','.github','site'];
+const allow=['package.json','package-lock.json','.gitignore','README.md','LICENSE','PRIVACY.md','SECURITY.md','CONTRIBUTING.md','CHANGELOG.md','GLOSSARY.md','MOTION_GUIDE.md','AGENTS.md','bin','src','extension','test','brand','.github','site'];
 for(const file of allow) await cp(join(root,file),join(source,file),{recursive:true,filter:path=>!path.split(/[\\/]/).includes('downloads')});
 await mkdir(join(source,'scripts'));await cp(fileURLToPath(import.meta.url),join(source,'scripts','prepare-release.mjs'));
 await cp(join(root,'scripts','check-site.mjs'),join(source,'scripts','check-site.mjs')); 

@@ -1,3 +1,3 @@
-export const VERSION = '0.2.0-beta.10';
+export const VERSION = '0.2.0-beta.11';
 export const PROTOCOL = 2;
 export const CAPABILITIES = ['snapshot-v2', 'link-destinations', 'upload'];

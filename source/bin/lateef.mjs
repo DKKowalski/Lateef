@@ -13,7 +13,7 @@ try {
     if (command === 'setup') console.log('1. Register Lateef with your AI client: lateef install <codex|claude|cursor>. For another client, paste the configuration below into its MCP settings.\n2. Run lateef extension and load that folder in chrome://extensions (Developer mode, Load unpacked).\n3. Run lateef pair and enter its code in the intended Chrome window.\n4. Run lateef doctor to check versions and browser capabilities.\n');
     if (process.argv.includes('--toml')) process.stdout.write(tomlBlock(start));
     else console.log(JSON.stringify({ mcpServers: { lateef: start } }, null, 2));
-  } else if (command === 'install') console.log(await install(process.argv[3]));
+  } else if (command === 'install') console.log(await install(process.argv[3], { allProfiles: process.argv.includes('--all-profiles') }));
   else if (command === 'extension') { const rest = process.argv.slice(3), full = rest.includes('--full'); console.log(await exportExtension(rest.find(arg => arg !== '--full'), { full })); }
   else if (command === 'doctor') {
     const status = await request(await ensureBroker(), '/status');
@@ -37,6 +37,6 @@ try {
   else if (command === 'revoke') {
     if (!process.argv[3]) throw new Error('Usage: lateef revoke <browser-id>');
     console.log(JSON.stringify(await request(await ensureBroker(), '/revoke', { pairId: process.argv[3] })));
-  } else if (command === '--help' || command === 'help') console.log('lateef install <codex|claude|cursor>   register with an AI client\nlateef extension [--full] [folder]     copy the Chrome extension to a stable folder (--full adds opt-in debugger tools)\nlateef pair                            show a one-time pairing code\nlateef doctor | status | stop | revoke <browser-id>\nlateef setup | config [--toml]         print manual configuration\nlateef mcp | broker | --version\nDefault: MCP over stdio. Pair once from the extension; future MCP sessions start the broker automatically.');
+  } else if (command === '--help' || command === 'help') console.log('lateef install <codex|claude|cursor>   register with an AI client\nlateef install claude --all-profiles     register in every Claude Code account (~/.claude.json and ~/.claude-*)\nlateef extension [--full] [folder]     copy the Chrome extension to a stable folder (--full adds opt-in debugger tools)\nlateef pair                            show a one-time pairing code\nlateef doctor | status | stop | revoke <browser-id>\nlateef setup | config [--toml]         print manual configuration\nlateef mcp | broker | --version\nDefault: MCP over stdio. Pair once from the extension; future MCP sessions start the broker automatically.');
   else throw new Error('Unknown command. Use lateef --help.');
 } catch (error) { console.error(`Lateef: ${error.message}`); process.exitCode = 1; }

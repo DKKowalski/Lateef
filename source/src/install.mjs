@@ -27,13 +27,24 @@ export function invocation(path = cli) {
 }
 
 async function backup(file) { try { await copyFile(file, `${file}.before-lateef-${stamp()}`); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; } }
-async function tool(name, args) { try { await exec(name, args); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw new Error(`${name} ${args.slice(0, 2).join(' ')} failed: ${(error.stderr || error.message).trim()}`); } }
+async function tool(name, args, env) { try { await exec(name, args, env ? { env } : undefined); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw new Error(`${name} ${args.slice(0, 2).join(' ')} failed: ${(error.stderr || error.message).trim()}`); } }
 
 export const tomlBlock = start => `[mcp_servers.lateef]\ncommand = ${JSON.stringify(start.command)}\nargs = ${JSON.stringify(start.args)}\nstartup_timeout_sec = 30\ntool_timeout_sec = 30\n`;
 // Replace our own table (and nothing else) so repeated installs do not stack duplicates.
 export function mergeToml(text, start) {
   const rest = text.replace(/^\[mcp_servers\.lateef(?:\.[^\]]+)?\][^]*?(?=^\[|(?![^]))/gm, '').trimEnd();
   return (rest ? rest + '\n\n' : '') + tomlBlock(start);
+}
+
+// Each Claude Code account keeps its own configuration: the default one in ~/.claude.json, others in the folder named by
+// CLAUDE_CONFIG_DIR, commonly ~/.claude-<name>/.claude.json. A server registered in one account is not seen by the others.
+// null stands for the default account.
+export async function claudeProfiles(home) {
+  const has = file => readFile(file).then(() => true, () => false), found = [];
+  if (await has(join(home, '.claude.json'))) found.push(null);
+  for (const entry of (await readdir(home, { withFileTypes: true }).catch(() => [])).sort((a, b) => a.name.localeCompare(b.name)))
+    if (entry.isDirectory() && entry.name.startsWith('.claude-') && await has(join(home, entry.name, '.claude.json'))) found.push(join(home, entry.name));
+  return found;
 }
 
 export const clients = {
@@ -52,10 +63,23 @@ export const clients = {
   },
   claude: {
     label: 'Claude Code',
-    async register(start, { files }) {
+    async register(start, { files, home, allProfiles }) {
+      if (allProfiles) {
+        const profiles = await claudeProfiles(home), done = [];
+        if (!profiles.length) throw new Error(`No Claude Code accounts found in ${home} (looked for .claude.json and .claude-*/.claude.json).`);
+        for (const dir of profiles) {
+          const { CLAUDE_CONFIG_DIR, ...rest } = process.env, env = dir ? { ...rest, CLAUDE_CONFIG_DIR: dir } : rest;
+          await backup(join(dir ?? home, '.claude.json'));
+          await tool('claude', ['mcp', 'remove', '--scope', 'user', 'lateef'], env).catch(() => {});
+          if (!(await tool('claude', ['mcp', 'add', '--scope', 'user', 'lateef', '--', start.command, ...start.args], env))) throw new Error('The claude command was not found. Install Claude Code first.');
+          done.push(dir ?? `${join(home, '.claude.json')} (default account)`);
+        }
+        return `Registered with \`claude mcp add\` in ${done.length} Claude Code account${done.length === 1 ? '' : 's'} (previous configuration kept beside each):\n${done.map(dir => '  ' + dir).join('\n')}`;
+      }
       if (!files) {
         await tool('claude', ['mcp', 'remove', '--scope', 'user', 'lateef']).catch(() => {});
-        if (await tool('claude', ['mcp', 'add', '--scope', 'user', 'lateef', '--', start.command, ...start.args])) return 'Registered with `claude mcp add` for your user.';
+        const account = process.env.CLAUDE_CONFIG_DIR ? ` in ${process.env.CLAUDE_CONFIG_DIR}` : '';
+        if (await tool('claude', ['mcp', 'add', '--scope', 'user', 'lateef', '--', start.command, ...start.args])) return `Registered with \`claude mcp add\` for your user${account}. Other Claude Code accounts: lateef install claude --all-profiles.`;
       }
       throw new Error(`The claude command was not found. Install Claude Code, or run: claude mcp add --scope user lateef -- ${[start.command, ...start.args].map(part => JSON.stringify(part)).join(' ')}`);
     }
@@ -74,10 +98,10 @@ export const clients = {
   }
 };
 
-export async function install(name, { home = homedir(), files = false, path = cli, node = process.execPath } = {}) {
+export async function install(name, { home = homedir(), files = false, allProfiles = false, path = cli, node = process.execPath } = {}) {
   const client = clients[name];
   if (!client) throw new Error(`Usage: lateef install <${Object.keys(clients).join('|')}>. For another MCP client, run lateef config and paste the result into its settings.`);
-  const done = await client.register(launcher(path, node), { home, files }), self = invocation(path);
+  const done = await client.register(launcher(path, node), { home, files, allProfiles }), self = invocation(path);
   return `${done}\n\nNext:\n1. ${self} extension   (copies the extension to a folder; load it in chrome://extensions with Developer mode → Load unpacked. Skip if Lateef is already loaded.)\n2. ${self} pair        (enter the code in the Lateef popup, in the Chrome window you want to share)\n3. Start a new ${client.label} session and ask it to call browser_status.`;
 }
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0-beta.11
+
+Upgrading: update the companion and the extension together, then reload the extension.
+
+- `lateef install claude --all-profiles` registers Lateef in every Claude Code account at once: the default `~/.claude.json` and each `~/.claude-*` folder used through `CLAUDE_CONFIG_DIR`. Each configuration is backed up first. Installing into one account now says which, and points to this option.
+- Typing is refused when the cursor is in a password field inside a frame or a web component (full control). Before, only the top page was checked.
+- Ownership can no longer be lost. A command that ran past its deadline could save an old copy of the tab ownership records over newer changes; every change now goes through one queue. An automatic window rebind after a restart can no longer land over a window the person just chose in the popup.
+- Choosing a window that does not exist in the popup now reports `BAD_WINDOW`.
+- Docs: the README and install page show the one-flag session (`claude --mcp-config "$(npx -y lateef@latest config)"`). Privacy and security pages now say the full control build has Chrome's debugger permission, the README states the 25 MiB upload cap, and the site links private vulnerability reporting.
+- Inside: leaving a page lives in `extension/departure.js` (Page Departure) and tab ownership and window binding in `extension/custody.js` (Tab Custody), each with unit tests against a fake browser (19 new tests). `GLOSSARY.md` defines Lateef's terms.
+
 ## 0.2.0-beta.10
 
 Upgrading: update the companion and the extension together, then reload the extension.

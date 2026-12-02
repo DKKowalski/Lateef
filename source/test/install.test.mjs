@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { install, exportExtension, launcher, invocation, mergeToml } from '../src/install.mjs';
+import { install, exportExtension, launcher, invocation, mergeToml, claudeProfiles } from '../src/install.mjs';
 import { VERSION } from '../src/version.mjs';
 
 const home = () => mkdtemp(join(tmpdir(), 'lateef-install-'));
@@ -53,4 +53,13 @@ test('extension export refreshes its own folder and refuses anyone else\'s', asy
   const other = join(dir, 'documents'); await mkdir(other); await writeFile(join(other, 'thesis.txt'), 'keep');
   await assert.rejects(exportExtension(other, { home: dir }), /already has other files/);
   assert.equal(await readFile(join(other, 'thesis.txt'), 'utf8'), 'keep');
+});
+
+test('finds every Claude Code account: the default one and each ~/.claude-* folder with a configuration', async () => {
+  const dir = await home();
+  await writeFile(join(dir, '.claude.json'), '{}');
+  for (const name of ['.claude-work', '.claude-personal']) { await mkdir(join(dir, name)); await writeFile(join(dir, name, '.claude.json'), '{}'); }
+  await mkdir(join(dir, '.claude-empty')); await mkdir(join(dir, '.claude'));
+  assert.deepEqual(await claudeProfiles(dir), [null, join(dir, '.claude-personal'), join(dir, '.claude-work')]);
+  assert.deepEqual(await claudeProfiles(await home()), []);
 });

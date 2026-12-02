@@ -2,9 +2,9 @@
 
 **Your agent can browse. You can keep working.**
 
-An independent MIT-licensed Chrome extension and local MCP companion for AI agents. Use an existing signed-in Chrome profile, an explicitly chosen window, and inactive agent tabs. No Claude executable, provider account, screenshots, desktop-control tools or debugger permission are required by the runtime.
+An independent MIT-licensed Chrome extension and local MCP companion for AI agents. Use an existing signed-in Chrome profile, an explicitly chosen window, and inactive agent tabs. No Claude executable, provider account, screenshots, desktop-control tools or debugger permission are required by the standard extension; the optional full control build adds Chrome's debugger permission for screenshots, real input and scripts.
 
-**0.2.0-beta.10 — developer beta.** The companion is on npm as `lateef`. The extension is loaded unpacked because it is not on the Chrome Web Store. macOS has everyday use; Linux and Windows pass the automated tests.
+**0.2.0-beta.11 — developer beta.** The companion is on npm as `lateef`. The extension is loaded unpacked because it is not on the Chrome Web Store. macOS has everyday use; Linux and Windows pass the automated tests.
 
 ## Install
 
@@ -17,7 +17,15 @@ Requires Node.js 22+, Chrome, and an MCP-compatible client.
 
 `npm install -g lateef` gives you the plain `lateef` command. To work from source instead, download the source release, run `npm ci`, and use `node bin/lateef.mjs` wherever these steps say `npx lateef`. Install only the package named exactly `lateef`; do not run a similarly named package.
 
-Lateef is not tied to one AI subscription. Each client, and each Claude Code account (every `CLAUDE_CONFIG_DIR`), keeps its own list of tools, so run `lateef install` once in each. They all share the same paired Chrome. Register Lateef natively like this rather than through a hand-made stdio-to-HTTP bridge: a bridge started as a background task can be killed by the client's time limits, and it doesn't renew the session lease, so its tabs end up orphaned. If a session was started before Lateef was installed, start a new one.
+Lateef is not tied to one AI subscription. Each client, and each Claude Code account (every `CLAUDE_CONFIG_DIR`), keeps its own list of tools, so run `lateef install` once in each; `npx lateef@latest install claude --all-profiles` registers Lateef in every Claude Code account at once (the default `~/.claude.json` and each `~/.claude-*` folder), keeping a copy of each configuration. They all share the same paired Chrome.
+
+To use Lateef in a single Claude Code session without registering it anywhere, pass it as a flag:
+
+```
+claude --mcp-config "$(npx -y lateef@latest config)"
+```
+
+`lateef config` prints the MCP configuration, and `--mcp-config` accepts it inline. Because `@latest` is resolved each time, this never falls behind a release. Add `--strict-mcp-config` to load only Lateef. An alias makes it one word: `alias claude-lateef='claude --mcp-config "$(npx -y lateef@latest config)"'`. Register Lateef natively like this rather than through a hand-made stdio-to-HTTP bridge: a bridge started as a background task can be killed by the client's time limits, and it doesn't renew the session lease, so its tabs end up orphaned. If a session was started before Lateef was installed, start a new one.
 
 Keep the extension folder in place. The store edition is not yet available. Clients need both the local companion and extension: installing the extension alone does not configure the AI client.
 
@@ -53,7 +61,7 @@ Each session sees only its own tabs and tabs explicitly shared through the popup
 
 ## Attachments
 
-Choose a `file` reference in a snapshot, including hidden file inputs. Call browser_upload with `tabId`, `ref`, the exact `expectedOrigin` (such as `https://example.com`), and 1–4 absolute local `paths` explicitly authorized by the user. Total size is capped at 2 MiB. Paths are read locally; basenames and file bytes are sent to the selected website through its input/change handlers. Uploading can immediately transmit a file. The tool does not submit the form itself, but the site's event handlers may upload or submit automatically.
+Choose a `file` reference in a snapshot, including hidden file inputs. Call browser_upload with `tabId`, `ref`, the exact `expectedOrigin` (such as `https://example.com`), and 1–4 absolute local `paths` explicitly authorized by the user. Total size is capped at 25 MiB. Paths are read locally; basenames and file bytes are sent to the selected website through its input/change handlers. Uploading can immediately transmit a file. The tool does not submit the form itself, but the site's event handlers may upload or submit automatically.
 
 By default hidden files/directories (such as `.ssh`), `~/Library` and the Lateef state directory are refused; set `LATEEF_UPLOAD_ROOTS` (path-delimited absolute directories) to restrict uploads to specific folders.
 

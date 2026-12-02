@@ -235,6 +235,16 @@ test('real unpacked extension: background DOM workflow, MCP stdio, isolation and
   assert.equal(JSON.parse((await call('browser_evaluate', { tabId: roam.tabId, code: 'document.querySelector("div").nextElementSibling?.shadowRoot?.querySelector("input")?.value ?? [...document.querySelectorAll("div")].find(d => d.shadowRoot)?.shadowRoot.querySelector("input").value' })).value), 'deep', 'type by ref reaches a field in shadow DOM');
   await call('browser_input', { tabId: roam.tabId, action: 'type', ref: shadowRefs.nodes.find(n => n.name === 'Edit title').ref, text: 'new title' });
   assert.equal(JSON.parse((await call('browser_evaluate', { tabId: roam.tabId, code: 'document.getElementById("swapped").value' })).value), 'new title', 'a click-to-edit editor gets the text');
+  // Password fields are refused wherever the cursor sits: inside a web component, or inside a frame.
+  for (const code of [
+    `(()=>{const host=document.createElement('div');host.attachShadow({mode:'open'}).innerHTML='<input type=password>';document.body.prepend(host);host.shadowRoot.querySelector('input').focus();return true})()`,
+    `new Promise(done=>{const frame=document.createElement('iframe');frame.srcdoc='<input type=password>';frame.onload=()=>{frame.contentDocument.querySelector('input').focus();done(true)};document.body.prepend(frame)})`,
+  ]) {
+    await call('browser_evaluate', { tabId: roam.tabId, code });
+    const refused = await client.callTool({ name: 'browser_input', arguments: { tabId: roam.tabId, action: 'type', text: 'secret' } });
+    assert.equal(refused.isError, true, code.slice(0, 60)); assert.match(refused.content[0].text, /SENSITIVE_INPUT/);
+  }
+  await call('browser_evaluate', { tabId: roam.tabId, code: 'document.activeElement.blur(), true' });
   const refsAgain = await call('browser_snapshot', { tabId: roam.tabId });
   await call('browser_input', { tabId: roam.tabId, action: 'click', ref: refsAgain.nodes.find(n => n.name === 'Selectable').ref });
   await call('browser_input', { tabId: roam.tabId, action: 'key', key: 'Meta+a' });
