@@ -64,7 +64,7 @@ export function presenceCommand(action, detail = {}) {
   };
   if (action === 'show') { if (!ui.busy) say(idle); return { shown: true }; }
   // An action: say what it is, wave the chip's flag, and settle back to idle a moment later.
-  say({ snapshot: 'is reading', text: 'is reading', find: 'is looking', wait: 'is waiting', scroll: 'is scrolling', hover: 'is hovering', press: 'is pressing a key', history: 'is going back', screenshot: 'is looking at the page', input: 'is using the mouse and keyboard', evaluate: 'is running a script', console: 'is reading the logs', network: 'is reading the logs', click: 'is clicking', fill: 'is typing', upload: 'is attaching a file' }[detail.method] || 'is working');
+  say(detail.says ? 'is ' + detail.says : { snapshot: 'is reading', text: 'is reading', find: 'is looking', wait: 'is waiting', scroll: 'is scrolling', hover: 'is hovering', press: 'is pressing a key', history: 'is going back', screenshot: 'is looking at the page', input: 'is using the mouse and keyboard', evaluate: 'is running a script', console: 'is reading the logs', network: 'is reading the logs', click: 'is clicking', fill: 'is typing', upload: 'is attaching a file' }[detail.method] || 'is working');
   if (watching) ui.flag.animate([{ transform: 'rotate(0)' }, { transform: 'rotate(-20deg)' }, { transform: 'rotate(0)' }], { duration: 520, easing: 'ease-out' });
   ui.busy = true; clearTimeout(ui.rest);
   ui.rest = setTimeout(() => { ui.busy = false; say(idle); }, 1600);

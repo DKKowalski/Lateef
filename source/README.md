@@ -4,7 +4,9 @@
 
 An independent MIT-licensed Chrome extension and local MCP companion for AI agents. Use an existing signed-in Chrome profile, an explicitly chosen window, and inactive agent tabs. No Claude executable, provider account, screenshots, desktop-control tools or debugger permission are required by the standard extension; the optional full control build adds Chrome's debugger permission for screenshots, real input and scripts.
 
-**0.2.0-beta.13 — developer beta.** The companion is on npm as `lateef`. The extension is loaded unpacked because it is not on the Chrome Web Store. macOS has everyday use; Linux and Windows pass the automated tests.
+**0.2.0-beta.14 — developer beta.** The companion is on npm as `lateef`. The extension is loaded unpacked because it is not on the Chrome Web Store. macOS has everyday use; Linux and Windows pass the automated tests.
+
+**Measured.** On three small tasks, five runs each, Claude Code with Lateef used 38–53% fewer tokens than Claude Code with Claude in Chrome and finished in 28–43% of the time; all 45 runs were correct. Tasks, setup, limits and every raw run: [benchmarks/2026-12-02](https://github.com/DKKowalski/Lateef/tree/main/source/benchmarks/2026-12-02).
 
 ## Install
 

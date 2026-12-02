@@ -70,7 +70,7 @@ export async function runMCP() {
     if (!args.text) return { isError: true, content: [{ type: 'text', text: JSON.stringify({ code: 'BAD_INPUT', message: 'Give text: the label to look for.' }) }] };
     return lines('find', args);
   });
-  server.registerTool('browser_fill', { description: 'Fill a referenced text/select/contenteditable field, or set a checkbox, radio, switch or option with true/false (custom ARIA controls included), without focusing its tab. Password/file fields are excluded.', inputSchema: { tabId, ref: z.string(), value: z.union([z.string(), z.boolean()]) } }, args => call('fill', args));
+  server.registerTool('browser_fill', { description: 'Fill a referenced text/select/contenteditable field, or set a checkbox, radio, switch or option with true/false (custom ARIA controls included), without focusing its tab. For a dropdown (a select, or a custom one that opens a list of options) give the option\'s visible label; Lateef opens it, picks the match and answers chose, or fails with BAD_VALUE listing the options. A typeahead input takes the text and picks the exact suggestion when one appears. Password/file fields are excluded.', inputSchema: { tabId, ref: z.string(), value: z.union([z.string(), z.boolean()]) } }, args => call('fill', args));
   server.registerTool('browser_click', { description: 'DOM-click a visible, enabled element by snapshot reference: pointer and mouse down/up, then click, which apps that act on mousedown also accept. Does not move the desktop pointer or activate the tab. Not a trusted hardware event; if a page ignores it, browser_input with this ref sends a real click (full control).', inputSchema: { tabId, ref: z.string() } }, args => call('click', args));
   const needs = (capability, code = 'EXTENSION_OUTDATED', message = 'Reload the Lateef extension on chrome://extensions to use this tool.') => async (method, args) => {
     const status = await request(await ensureBroker(), '/status');
@@ -125,8 +125,14 @@ export async function runMCP() {
     if (session) { try { const { sessionId } = await session; await request(state, '/rpc', { sessionId, method: 'session.close', params: {} }, 3000); } catch {} }
   })();
   server.server.onclose = close;
-  process.stdin.once('end', async () => { await close(); await server.close(); });
-  process.once('SIGTERM', async () => { await close(); await server.close(); });
-  process.once('SIGINT', async () => { await close(); await server.close(); });
+  // When the client goes, end the session and exit, rather than trusting that nothing else keeps Node running: a
+  // server that outlives its client keeps the client waiting. Five seconds is the most cleanup may take.
+  const finish = async () => {
+    setTimeout(() => process.exit(0), 5000).unref();
+    await close(); await server.close().catch(() => {}); process.exit(0);
+  };
+  process.stdin.once('end', finish);
+  process.once('SIGTERM', finish);
+  process.once('SIGINT', finish);
   await server.connect(new StdioServerTransport());
 }

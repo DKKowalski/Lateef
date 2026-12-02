@@ -262,6 +262,34 @@ export function domCommand(method, params) {
     el.dispatchEvent(new KeyboardEvent('keyup', init));
     return { pressed: key, submitted, prevented: !allowed };
   }
+  // Option lists: the ones the control names (aria-controls / aria-owns), else any visible listbox options on the page.
+  const optionLabel = node => String(node.getAttribute('aria-label') || node.innerText || node.textContent || '').trim();
+  const visibleOptions = control => {
+    const owner = document.getElementById(control.getAttribute('aria-controls') || control.getAttribute('aria-owns') || '');
+    return [...(owner || document).querySelectorAll('[role=option]')].filter(option => option.getClientRects().length && option.getAttribute('aria-disabled') !== 'true');
+  };
+  const press = target => {
+    const box = target.getBoundingClientRect(), at = { clientX: box.left + box.width / 2, clientY: box.top + box.height / 2, bubbles: true, cancelable: true, composed: true, view: window, button: 0 };
+    target.dispatchEvent(new PointerEvent('pointerdown', { ...at, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true })); target.dispatchEvent(new MouseEvent('mousedown', { ...at, buttons: 1 }));
+    target.dispatchEvent(new PointerEvent('pointerup', { ...at, buttons: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true })); target.dispatchEvent(new MouseEvent('mouseup', { ...at, buttons: 0 }));
+    if (target.isConnected) target.click();
+  };
+  // Wait up to a second for the options, then click the one whose label matches (exactly, ignoring case; else the only
+  // one that contains the text). open: press the control first. required: refuse when nothing matches.
+  async function chooseOption(control, value, required) {
+    const wanted = String(value).trim().toLowerCase();
+    if (required && !visibleOptions(control).length) press(control);
+    let options = [];
+    for (let waited = 0; waited <= 1000; waited += 50) { options = visibleOptions(control); if (options.some(o => optionLabel(o).toLowerCase() === wanted) || (options.length && !required && waited >= 300)) break; await new Promise(resolve => setTimeout(resolve, 50)); }
+    const exact = options.find(o => optionLabel(o).toLowerCase() === wanted), partial = options.filter(o => optionLabel(o).toLowerCase().includes(wanted));
+    const option = exact || (partial.length === 1 ? partial[0] : null);
+    if (!option) {
+      if (!required) return null;
+      throw new Error(`BAD_VALUE: no option "${value}". Options: ${options.map(optionLabel).filter(Boolean).slice(0, 20).join(', ') || 'none appeared'}`);
+    }
+    const chosen = optionLabel(option); press(option); return chosen;
+  }
+  const quiet = error => { const message = String(error.message || 'DOM operation failed').slice(0, 500); return { __quietError: { code: /^[A-Z_]+:/.test(message) ? message.split(':')[0] : 'DOM_ERROR', message } }; };
   if (method === 'fill') {
     if (el.matches('input[type=file],input[type=password]')) throw new Error('SENSITIVE_INPUT: file and password inputs are not supported in this MVP');
     const control = hiddenControl(el);
@@ -270,10 +298,23 @@ export function domCommand(method, params) {
       const now = () => control ? control.checked : el.matches('input') ? el.checked : el.getAttribute('aria-checked') === 'true' || el.getAttribute('aria-selected') === 'true';
       if (now() !== params.value) el.click();
       return { filled: params.ref, checked: now() };
-    } else if (el.matches('input,textarea,select')) {
-      const proto = el.tagName === 'INPUT' ? HTMLInputElement.prototype : el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLSelectElement.prototype;
+    } else if (el.matches('select')) {
+      // A person picks by the label they see; the option's value is often a code ("GH" for Ghana). Match either.
+      const wanted = String(params.value), plain = text => String(text).trim().toLowerCase(), options = [...el.options];
+      const option = options.find(o => o.value === wanted) || options.find(o => plain(o.label || o.text) === plain(wanted));
+      if (!option) throw new Error(`BAD_VALUE: no option "${wanted}". Options: ${options.map(o => o.label || o.text).filter(Boolean).slice(0, 20).join(', ')}`);
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, option.value);
+      el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
+      return { filled: params.ref, chose: (option.label || option.text).trim() };
+    } else if (!el.matches('input,textarea') && typeof params.value === 'string' && (el.getAttribute('role') === 'combobox' || /^(listbox|true|menu)$/.test(el.getAttribute('aria-haspopup') || ''))) {
+      // A custom dropdown: open it as a click would, then click the option whose label matches.
+      return chooseOption(el, params.value, true).then(chose => ({ filled: params.ref, chose }), quiet);
+    } else if (el.matches('input,textarea')) {
+      const proto = el.tagName === 'INPUT' ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
       Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, String(params.value));
       el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
+      // A typeahead shows suggestions after typing; take the one that matches exactly, or leave the typed text.
+      if (el.getAttribute('role') === 'combobox' || el.hasAttribute('aria-autocomplete')) return chooseOption(el, params.value, false).then(chose => ({ filled: params.ref, ...(chose ? { chose } : {}) }), quiet);
     } else if (el.isContentEditable) {
       // Rich editors (Draft.js, ProseMirror, Lexical) keep their own model and discard direct DOM edits. Offer the text
       // as a paste first: an editor that takes it cancels the event. Plain editable elements fall back to a DOM edit.

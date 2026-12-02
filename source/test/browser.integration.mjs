@@ -42,6 +42,21 @@ test('real unpacked extension: background DOM workflow, MCP stdio, isolation and
     if (req.url === '/ping') { res.end('pong'); return; }
     if (req.url === '/slate') { res.end('<!doctype html><title>Slate fixture</title><form id="commit" target="fw_lazy_commit" action="/committed"><input name="answer" aria-label="Answer" value="yes"><button type="submit">Save answers</button></form><iframe name="fw_lazy_commit" title="Commit frame" style="display:none"></iframe><form target="_blank" action="/elsewhere"><input type="checkbox" aria-label="Agree"><button type="submit">Open elsewhere</button></form>'); return; }
     if (req.url.startsWith('/committed')) { res.end('<!doctype html><title>Committed</title><p>Committed</p>'); return; }
+    if (req.url === '/dropdown') { res.end(`<!doctype html><title>Dropdown fixture</title>
+<label>Country <select id="country"><option value="">Choose</option><option value="GH">Ghana</option><option value="KE">Kenya</option></select></label>
+<span id="size-label">Size</span><button id="size" type="button" aria-haspopup="listbox" aria-labelledby="size-label" aria-expanded="false">Pick a size</button>
+<ul id="sizes" role="listbox" hidden><li role="option">Small</li><li role="option">Medium</li><li role="option">Large</li></ul>
+<label>City <input id="city" role="combobox" aria-autocomplete="list" aria-controls="cities" aria-expanded="false"></label><ul id="cities" role="listbox"></ul>
+<output id="picked">none</output>
+<script>
+const size = document.getElementById('size'), sizes = document.getElementById('sizes'), picked = document.getElementById('picked');
+size.addEventListener('mousedown', () => { sizes.hidden = !sizes.hidden; size.setAttribute('aria-expanded', String(!sizes.hidden)); });
+sizes.addEventListener('click', e => { const o = e.target.closest('[role=option]'); if (!o) return; size.textContent = o.textContent; sizes.hidden = true; picked.textContent = 'size:' + o.textContent; });
+const city = document.getElementById('city'), cities = document.getElementById('cities'), all = ['Accra', 'Accra North', 'Kumasi', 'Nairobi'];
+city.addEventListener('input', () => setTimeout(() => { cities.replaceChildren(...all.filter(c => city.value && c.toLowerCase().startsWith(city.value.toLowerCase())).map(c => Object.assign(document.createElement('li'), { role: 'option', textContent: c }))); for (const li of cities.children) li.setAttribute('role', 'option'); }, 120));
+cities.addEventListener('click', e => { const o = e.target.closest('[role=option]'); if (!o) return; city.value = o.textContent; cities.replaceChildren(); picked.textContent = 'city:' + o.textContent; });
+document.getElementById('country').addEventListener('change', e => { picked.textContent = 'country:' + e.target.value; });
+</script>`); return; }
     if (req.url === '/guard') { res.end('<!doctype html><title>Unsaved fixture</title><input id="draft" aria-label="Draft"><script>addEventListener("beforeunload", e => { if (document.getElementById("draft").value) { e.preventDefault(); e.returnValue = ""; } })</script>'); return; }
     if (req.url === '/full') { res.end('<!doctype html><title>Full control fixture</title><button id="real" style="width:200px;height:60px" onclick="document.getElementById(\'out\').textContent=event.isTrusted?\'Trusted click\':\'Scripted click\'">Real click target</button><input id="typed" aria-label="Typed" onkeydown="if(event.key===\'Enter\'&&event.isTrusted)document.getElementById(\'out\').textContent=\'Typed: \'+this.value"><a href="/file" download>Get the file</a><p id="out">Idle</p><textarea id="note" aria-label="Note"></textarea><div id="pick" contenteditable="true" aria-label="Selectable">select me</div>'); return; }
     if (req.url === '/inner') { res.end('<!doctype html><title>Inner frame</title><label>Framed value<input id="inner"></label><button onclick="document.getElementById(\'said\').textContent=\'Frame got: \'+document.getElementById(\'inner\').value">Send in frame</button><p id="said">Frame idle</p>'); return; }
@@ -355,6 +370,10 @@ test('real unpacked extension: background DOM workflow, MCP stdio, isolation and
   // give an agent permission to close a user-created tab.
   const sharing = await context.newPage(); await sharing.goto(`chrome-extension://${extensionId}/popup.html`);
   const activeSession = [...broker.sessions.values()].find(session => session.name === 'browser-test-client');
+  // The popup's live activity names each client and says what it last did, and where.
+  const live = (await sharing.evaluate(() => chrome.runtime.sendMessage({ type: 'status' }))).result.activity.find(row => row.id === activeSession.id);
+  assert.equal(live?.name, 'browser-test-client'); assert.equal(live.active, true); assert.match(live.line, / on 127\.0\.0\.1$/, JSON.stringify(live));
+  assert.ok(await sharing.evaluate(() => new Promise(done => setTimeout(() => done(!document.getElementById('now').hidden && document.querySelectorAll('#activity li').length > 0), 2500))), 'the popup shows the activity list');
   const sentinelId = await worker.evaluate(async url => (await chrome.tabs.query({})).find(tab => tab.url === url).id, fixture + 'sentinel');
   const shared = await sharing.evaluate(args => chrome.runtime.sendMessage({ type: 'share', ...args }), { sessionId: activeSession.id, tabId: sentinelId });
   assert.equal(shared.ok, true);
@@ -362,6 +381,18 @@ test('real unpacked extension: background DOM workflow, MCP stdio, isolation and
   const closeUserTab = await client.callTool({ name: 'browser_tabs', arguments: { action: 'close', tabId: sentinelId } });
   assert.equal(closeUserTab.isError, true); assert.match(closeUserTab.content[0].text, /NOT_OWNED/);
   await sharing.close();
+  // Dropdowns are filled by the label a person sees: a native select, a custom listbox button, and a typeahead.
+  const drop = await call('browser_tabs', { action: 'new', url: fixture + 'dropdown' });
+  const dropRefs = (await call('browser_snapshot', { tabId: drop.tabId })).nodes, ref = name => dropRefs.find(n => n.name?.startsWith(name)).ref;
+  const pickedText = async () => JSON.parse((await call('browser_evaluate', { tabId: drop.tabId, code: 'document.getElementById("picked").textContent' })).value);
+  await call('browser_fill', { tabId: drop.tabId, ref: ref('Country'), value: 'Ghana' }); assert.equal(await pickedText(), 'country:GH', 'a select option chosen by its label');
+  const noSuch = await client.callTool({ name: 'browser_fill', arguments: { tabId: drop.tabId, ref: ref('Country'), value: 'Togo' } });
+  assert.equal(noSuch.isError, true); assert.match(noSuch.content[0].text, /BAD_VALUE.*Ghana/);
+  const chose = await call('browser_fill', { tabId: drop.tabId, ref: ref('Size'), value: 'medium' }); assert.equal(chose.chose, 'Medium'); assert.equal(await pickedText(), 'size:Medium', 'a custom listbox option');
+  const badSize = await client.callTool({ name: 'browser_fill', arguments: { tabId: drop.tabId, ref: ref('Size'), value: 'Huge' } });
+  assert.equal(badSize.isError, true); assert.match(badSize.content[0].text, /BAD_VALUE.*Large/);
+  await call('browser_fill', { tabId: drop.tabId, ref: ref('City'), value: 'Accra' }); assert.equal(await pickedText(), 'city:Accra', 'a typeahead picks the exact match, not Accra North');
+  await call('browser_tabs', { action: 'close', tabId: drop.tabId });
   // A form that submits into a named iframe on the page stays in the tab; one that opens another window is refused.
   const slate = await call('browser_tabs', { action: 'new', url: fixture + 'slate' });
   const old = await call('browser_snapshot', { tabId: slate.tabId }), slateNodes = (await call('browser_snapshot', { tabId: slate.tabId })).nodes;

@@ -3,6 +3,7 @@ import { presenceCommand } from './presence.js';
 import { createDeparture, chromePage, isWebPage } from './departure.js';
 import { createCustody, usable } from './custody.js';
 import { createTabSessions } from './tab-session.js';
+import { activityRows, doing } from './activity.js';
 
 let socket, reconnecting = false, backoff = 1000, sessions = [], status = 'Disconnected';
 let heartbeat;
@@ -10,6 +11,8 @@ let work = Promise.resolve();
 function enqueue(fn) { work = work.catch(() => {}).then(fn); return work; }
 const metadata = tab => ({ tabId: tab.id, windowId: tab.windowId, title: tab.title, url: tab.url });
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
+// Each client's last action ({ method, url, at }), for the popup's live activity. Kept in memory only.
+const lastAction = {};
 const hex = bytes => [...new Uint8Array(bytes)].map(b => b.toString(16).padStart(2, '0')).join('');
 const nonce = () => hex(crypto.getRandomValues(new Uint8Array(32)));
 const sha256 = async text => hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
@@ -233,6 +236,7 @@ async function dispatch(sessionId, method, params) {
       watchDownloads(sessionId);
       if (params.url && !urlAllowed(params.url)) fail('URL_BLOCKED', 'Use an http(s) URL.');
       const tab = await chrome.tabs.create({ windowId: window.id, active: false, url: params.url || 'about:blank' });
+      if (params.url) lastAction[sessionId] = { method: 'navigate', url: params.url, at: Date.now() };
       await custody.opened(sessionId, tab.id); await group(tab); return params.url ? loaded(tab.id) : metadata(tab);
     }
     if (params.action === 'close') {
@@ -253,6 +257,7 @@ async function dispatch(sessionId, method, params) {
     return { tabs: mine.map(metadata), ...(orphaned.length ? { orphaned, note: 'Opened by a session that has ended. browser_tabs action:"adopt" takes one over.' } : {}) };
   }
   const tab = await custody.claim(sessionId, params.tabId), shared = !(await custody.isAgentTab(tab.id));
+  lastAction[sessionId] = { method, url: method === 'navigate' ? params.url : tab.url, at: Date.now() };
   if (method === 'dialog') {
     const answered = await tabSessions.answer(tab.id, params.action || 'status', params.promptText);
     if (answered.frozen) return { tabId: tab.id, dialog: null, frozen: true, next: 'The page is frozen, probably by a dialog that opened before full control attached. Ask the person to switch to the tab and answer it.' };
@@ -303,7 +308,7 @@ async function dispatch(sessionId, method, params) {
         if (!ready) fail('TYPE_TARGET_MISSED', 'The cursor did not land in that element, so nothing was typed. Take a fresh snapshot and try again, or click the field by coordinates from browser_screenshot and then type without a ref.');
       }
     }
-    if (!(method === 'input' && ['click', 'double_click', 'right_click', 'move', 'drag'].includes(params.action))) await presence(tab.id, 'note', { method, shared });
+    if (!(method === 'input' && ['click', 'double_click', 'right_click', 'move', 'drag'].includes(params.action))) await presence(tab.id, 'note', { method, says: doing(method).toLowerCase(), shared });
     if (method === 'input') watchDownloads(sessionId);
     return fullCommand(tab, method, params);
   }
@@ -319,7 +324,7 @@ async function dispatch(sessionId, method, params) {
   // A reference from inside an iframe carries its frame: "f<frameId>.<ref>". Everything else runs in the top document.
   const framed = /^f(\d+)\.(.+)$/.exec(params.ref || ''), frameId = framed ? Number(framed[1]) : 0;
   if (framed) params = { ...params, ref: framed[2] };
-  await presence(tab.id, params.ref && !framed ? 'point' : 'note', { method, ref: params.ref, shared });
+  await presence(tab.id, params.ref && !framed ? 'point' : 'note', { method, says: doing(method).toLowerCase(), ref: params.ref, shared });
   if (method === 'click' || method === 'press') watchDownloads(sessionId);
   if (method === 'snapshot' || method === 'find') return readFrames(tab.id, method, params);
   if (method === 'wait') return waitFrames(tab.id, params);
@@ -411,7 +416,7 @@ async function connect() {
 }
 
 async function popupMessage(msg) {
-  if (msg.type === 'status') { const config = await settings(); if (config) await custody.boundWindow().catch(() => {}); return { version: chrome.runtime.getManifest().version, status, windowId: (await settings())?.windowId, paired: !!config, sessions, presence: await presenceOn(), full: await tabSessions.state() }; }
+  if (msg.type === 'status') { const config = await settings(); if (config) await custody.boundWindow().catch(() => {}); return { version: chrome.runtime.getManifest().version, status, windowId: (await settings())?.windowId, paired: !!config, sessions, activity: activityRows({ sessions, records: await custody.all(), last: lastAction, now: Date.now() }), presence: await presenceOn(), full: await tabSessions.state() }; }
   if (msg.type === 'fullControl') {
     return { fullControl: await tabSessions.setFullControl(msg.on) };
   }

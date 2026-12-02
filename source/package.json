@@ -1,6 +1,6 @@
 {
   "name": "lateef",
-  "version": "0.2.0-beta.13",
+  "version": "0.2.0-beta.14",
   "description": "Model-independent MCP tools for background tabs in your existing Chrome window",
   "type": "module",
   "license": "MIT",
@@ -43,7 +43,7 @@
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "test:browser": "node --test test/browser.integration.mjs",
-    "check": "node --check src/broker.mjs && node --check extension/background.js && node --check extension/dom.js && node --check extension/departure.js && node --check extension/custody.js && node --check extension/tab-session.js && node --check extension/presence.js && node --check src/uploads.mjs && node --check src/mcp.mjs && node --check bin/lateef.mjs && node --check site/dist/motion.js && node --check site/dist/motion-math.js && node --check site/dist/site.js",
+    "check": "node --check src/broker.mjs && node --check extension/background.js && node --check extension/dom.js && node --check extension/departure.js && node --check extension/custody.js && node --check extension/tab-session.js && node --check extension/activity.js && node --check extension/presence.js && node --check src/uploads.mjs && node --check src/mcp.mjs && node --check bin/lateef.mjs && node --check site/dist/motion.js && node --check site/dist/motion-math.js && node --check site/dist/site.js",
     "start": "node bin/lateef.mjs broker",
     "release:prepare": "node scripts/prepare-release.mjs"
   },

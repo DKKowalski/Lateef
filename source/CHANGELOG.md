@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0-beta.14
+
+Upgrading: update the companion and the extension together. Replace the files in the folder Chrome already loads (`npx lateef@0.2.0-beta.14 extension --full <that folder>`) and click reload on Lateef at chrome://extensions; then close your AI clients and run `npx lateef@latest stop` so the next session starts the new companion.
+
+- The popup shows what each AI client is doing, under "Right now": "Typing on example.com", or how many tabs it holds when idle, with a dot that fills while it is busy. The page marker uses the same words.
+- Dropdowns are filled by the label a person sees. A native select matches an option's visible label as well as its value, and an unknown choice fails with `BAD_VALUE` listing the options instead of blanking the field. A custom dropdown (a combobox, or a button that opens a listbox) is opened and the matching option clicked; a typeahead takes the text and picks the exact suggestion.
+- The MCP server exits within five seconds of its client going, so it can never keep a client waiting.
+- Measured: on three small tasks, five runs each, Claude Code with Lateef used 38–53% fewer tokens than Claude Code with Claude in Chrome and finished in 28–43% of the time; all 45 runs were correct. The report, prompts and raw runs ship in `benchmarks/2026-12-02/`.
+- The website lists all 22 tools, grouped, under the drawn gallery.
+
 ## 0.2.0-beta.13
 
 Upgrading: replace the files in the folder Chrome already loads (`npx lateef@latest extension --full ~/lateef-extension-full`) and click reload on Lateef at chrome://extensions. Only the popup changed, so the companion does not need restarting.

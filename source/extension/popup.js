@@ -19,6 +19,14 @@ async function refresh() {
   const single = sessions.length === 1;
   $('sessions-label').hidden = $('sessions').hidden = single;
   $('share').textContent = single ? `Share this tab with ${sessions[0].name}` : 'Share this tab'; $('idle').hidden = !connected || sessions.length > 0;
+  // What each client is doing now, refreshed with the rest of the popup.
+  const rows = state.activity || [];
+  $('now').hidden = !connected || !rows.length;
+  $('activity').replaceChildren(...rows.map(row => {
+    const item = document.createElement('li'), dot = document.createElement('span'), who = document.createElement('span'), what = document.createElement('span');
+    dot.className = 'dot'; who.className = 'who'; what.className = 'what'; who.textContent = row.name; what.textContent = row.line;
+    if (row.active) item.dataset.active = ''; item.append(dot, who, what); return item;
+  }));
   const key = JSON.stringify(sessions.map(session => [session.id, session.name]));
   if (key !== listed) { // Rebuild only on change so an open menu is not reset by the periodic refresh.
     // One row per connected client, as radio buttons: usually there are one or two, so a menu only hides them.

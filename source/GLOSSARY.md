@@ -10,6 +10,7 @@ Lateef's own words, so people and agents mean the same thing. Keep each entry to
 - **Claim**: Tab Custody's check that a session may act on a tab: its own, not orphaned, still open, and in the paired window.
 - **Sweep**: ending the sessions the broker no longer lists: their opened tabs become orphans and their shared tabs are given back.
 - **Debugger Tab Session**: full control's debugger connection to one tab: attaching, commands with a time limit, the console and network records, the screenshot scale, and JavaScript dialogs, all forgotten in one step when the tab or the connection goes. The standard build has none and never reports a dialog. Lives in `extension/tab-session.js`.
+- **Agent Activity**: what each connected client did last and where ("Typing on example.com"), shown under "Right now" in the popup; a client counts as busy for a minute after its last action. The page marker uses the same wording. Lives in `extension/activity.js`.
 - **Page Departure**: leaving an agent's page (close, navigate, reload, back, forward) without stealing the person's focus or losing their unsaved work. Lives in `extension/departure.js`.
 - **Unsaved check**: asking a page, with a synthetic `beforeunload`, whether it would say "Leave site?", without showing anything.
 - **Release / rearm**: switching a page's "Leave site?" handling off after the person agreed to discard (`discard:true`), and back on if the page did not actually leave.
