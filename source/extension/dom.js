@@ -161,7 +161,25 @@ export function domCommand(method, params) {
     // Where a real pointer should land: the element's centre, brought on screen first, in CSS pixels of this frame.
     let box = el.getBoundingClientRect();
     if (box.bottom < 0 || box.top > innerHeight || box.right < 0 || box.left > innerWidth) { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); box = el.getBoundingClientRect(); }
-    return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
+    // The centre can be covered (a placeholder, an overlay, a sibling box), so aim at the first spot where the element
+    // itself is what a pointer would hit.
+    const spots = [[0.5, 0.5], [0, 0], [0.25, 0.5], [0.75, 0.5], [0.5, 0.25], [0.5, 0.75]].map(([fx, fy]) => fx || fy
+      ? [box.left + box.width * fx, box.top + box.height * fy] : [box.left + Math.min(8, box.width / 2), box.top + Math.min(8, box.height / 2)]);
+    // Shadow DOM: ask the element's own root, and climb through shadow hosts when checking containment.
+    const within = node => { for (let at = node; at; at = at.parentNode || at.host) if (at === el) return true; return false; };
+    const root = el.getRootNode(), probe = typeof root.elementFromPoint === 'function' ? root : document;
+    const hits = ([x, y]) => within(probe.elementFromPoint(x, y));
+    const [x, y] = spots.find(hits) || spots[0];
+    return { x: Math.round(x), y: Math.round(y) };
+  }
+  if (method === 'focused') {
+    // Typing goes wherever the cursor is, so it must be inside the referenced element first (through shadow roots).
+    const deep = () => { let at = document.activeElement; while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement; return at; };
+    const inside = () => { for (let at = deep(); at; at = at.parentNode || at.host) if (at === el) return true; return false; };
+    if (!inside() && params.fix) el.focus?.({ preventScroll: true });
+    // Only a field takes text: a focused button or link would get the line breaks as key presses instead.
+    const at = deep(), editable = !!at && (at.isContentEditable || at.matches('textarea, input:not([type=button],[type=submit],[type=reset],[type=checkbox],[type=radio],[type=file],[type=password],[type=image],[type=range],[type=color])') || /^(textbox|searchbox|combobox)$/.test(at.getAttribute('role') || ''));
+    return { focused: inside() && editable, shown: el.isConnected && el.getClientRects().length > 0 };
   }
   if (method === 'upload') {
     if (location.origin !== params.expectedOrigin) throw new Error('ORIGIN_MISMATCH: destination origin changed');

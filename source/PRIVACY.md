@@ -8,7 +8,7 @@ Pairing credentials and browser names are stored in a private local state direct
 
 Share existing tabs explicitly in the popup. Each session otherwise controls only tabs it creates. Disconnect in the popup, revoke a browser using the CLI, or stop the local broker to end access. To remove local state after stopping all clients, delete the state directory you configured; remove extension storage by uninstalling the extension. This does not remove AI-client or website records.
 
-The extension requests tabs, storage, scripting, alarms and HTTP(S) host access to provide the browser tools. It does not request cookies, debugger, clipboard or desktop capture permissions. Host permissions are broad; agent access is further constrained by pairing, explicit window binding and session ownership. See SECURITY.md for limits.
+The extension requests tabs, storage, scripting, alarms and HTTP(S) host access to provide the browser tools. It does not request cookies, debugger, clipboard or desktop capture permissions. Host permissions are broad; agent access is further constrained by pairing, window binding (the chosen window, or the ordinary window used last once that window is closed or Chrome restarts) and session ownership. See SECURITY.md for limits.
 
 Chrome Web Store Limited Use: data accessed through Lateef is used for its disclosed browser-tool functionality, not advertising, sale or credit decisions. The final publisher must verify that this notice, store dashboard disclosures and shipped behaviour agree before publication.
 

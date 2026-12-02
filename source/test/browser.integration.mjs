@@ -14,7 +14,7 @@ import { exportExtension } from '../src/install.mjs';
 async function until(fn) { const end = Date.now() + 10000; while (Date.now() < end) { if (await fn()) return; await new Promise(resolve => setTimeout(resolve, 50)); } throw new Error('Condition timed out'); }
 const parse = result => JSON.parse(result.content[0].text);
 
-test('real unpacked extension: background DOM workflow, MCP stdio, isolation and closed-window refusal', { timeout: 60000 }, async t => {
+test('real unpacked extension: background DOM workflow, MCP stdio, isolation and closed-window rebinding', { timeout: 60000 }, async t => {
   await mkdir('artifacts', { recursive: true });
   const directory = await mkdtemp(join(tmpdir(), 'lateef-browser-'));
   const broker = await Broker.create(join(directory, 'state'), { port: 0, lease: 1500 }); await broker.start();
@@ -217,7 +217,26 @@ test('real unpacked extension: background DOM workflow, MCP stdio, isolation and
   const refs = await call('browser_snapshot', { tabId: roam.tabId });
   await call('browser_input', { tabId: roam.tabId, action: 'type', ref: refs.nodes.find(n => n.name === 'Note').ref, text: 'line one\nline two' });
   assert.equal(JSON.parse((await call('browser_evaluate', { tabId: roam.tabId, code: 'document.getElementById("note").value' })).value), 'line one\nline two', 'type by ref focuses the element and turns line breaks into Shift+Enter');
-  await call('browser_input', { tabId: roam.tabId, action: 'click', ref: refs.nodes.find(n => n.name === 'Selectable').ref });
+  // A field whose centre is covered (as a placeholder or overlay can be) still gets the text, and a target that cannot
+  // take the cursor refuses instead of typing somewhere else.
+  await call('browser_evaluate', { tabId: roam.tabId, code: `(()=>{const box=document.createElement('div');box.style.cssText='position:relative;width:300px';box.innerHTML='<textarea id=covered aria-label=Covered style="width:300px;height:60px"></textarea><div style="position:absolute;left:60px;top:15px;width:180px;height:30px;background:#eee">placeholder</div><div role=button id=inert>Inert</div><button id=focusable>Focusable</button>';document.body.prepend(box);return true})()` });
+  const coverRefs = await call('browser_snapshot', { tabId: roam.tabId });
+  await call('browser_input', { tabId: roam.tabId, action: 'type', ref: coverRefs.nodes.find(n => n.name === 'Covered').ref, text: 'once' });
+  assert.equal(JSON.parse((await call('browser_evaluate', { tabId: roam.tabId, code: 'document.getElementById("covered").value' })).value), 'once', 'type by ref aims past a covered centre');
+  const missed = await client.callTool({ name: 'browser_input', arguments: { tabId: roam.tabId, action: 'type', ref: coverRefs.nodes.find(n => n.name === 'Inert').ref, text: 'nowhere' } });
+  assert.equal(missed.isError, true); assert.match(missed.content[0].text, /TYPE_TARGET_MISSED/);
+  const onButton = await client.callTool({ name: 'browser_input', arguments: { tabId: roam.tabId, action: 'type', ref: coverRefs.nodes.find(n => n.name === 'Focusable').ref, text: 'not here' } });
+  assert.equal(onButton.isError, true, 'a focusable button is not a place to type'); assert.match(onButton.content[0].text, /TYPE_TARGET_MISSED/);
+  assert.equal(JSON.parse((await call('browser_evaluate', { tabId: roam.tabId, code: 'document.getElementById("covered").value' })).value), 'once', 'a missed target types nothing');
+  // A field inside open shadow DOM, and a click-to-edit display that swaps in an editor when clicked.
+  await call('browser_evaluate', { tabId: roam.tabId, code: `(()=>{const host=document.createElement('div');host.attachShadow({mode:'open'}).innerHTML='<input aria-label=Shadowed>';document.body.prepend(host);const show=document.createElement('div');show.setAttribute('role','button');show.textContent='Edit title';show.onclick=()=>{const t=document.createElement('textarea');t.id='swapped';show.replaceWith(t);t.focus();};document.body.prepend(show);return true})()` });
+  const shadowRefs = await call('browser_snapshot', { tabId: roam.tabId });
+  await call('browser_input', { tabId: roam.tabId, action: 'type', ref: shadowRefs.nodes.find(n => n.name === 'Shadowed').ref, text: 'deep' });
+  assert.equal(JSON.parse((await call('browser_evaluate', { tabId: roam.tabId, code: 'document.querySelector("div").nextElementSibling?.shadowRoot?.querySelector("input")?.value ?? [...document.querySelectorAll("div")].find(d => d.shadowRoot)?.shadowRoot.querySelector("input").value' })).value), 'deep', 'type by ref reaches a field in shadow DOM');
+  await call('browser_input', { tabId: roam.tabId, action: 'type', ref: shadowRefs.nodes.find(n => n.name === 'Edit title').ref, text: 'new title' });
+  assert.equal(JSON.parse((await call('browser_evaluate', { tabId: roam.tabId, code: 'document.getElementById("swapped").value' })).value), 'new title', 'a click-to-edit editor gets the text');
+  const refsAgain = await call('browser_snapshot', { tabId: roam.tabId });
+  await call('browser_input', { tabId: roam.tabId, action: 'click', ref: refsAgain.nodes.find(n => n.name === 'Selectable').ref });
   await call('browser_input', { tabId: roam.tabId, action: 'key', key: 'Meta+a' });
   assert.equal(JSON.parse((await call('browser_evaluate', { tabId: roam.tabId, code: 'getSelection().toString()' })).value), 'select me', 'Meta+A selects all');
   assert.equal((await call('browser_evaluate', { tabId: roam.tabId, code: 'console.log("hello from the page"); fetch("/ping").then(r => r.status)' })).value, '200');
@@ -226,18 +245,34 @@ test('real unpacked extension: background DOM workflow, MCP stdio, isolation and
   assert.deepEqual(await worker.evaluate(async () => (await chrome.tabs.query({ active: true })).map(t => t.id)), activeBeforeControl, 'full control must not activate a tab');
   const pageError = await client.callTool({ name: 'browser_evaluate', arguments: { tabId: roam.tabId, code: 'nope()' } }); assert.equal(pageError.isError, true); assert.match(pageError.content[0].text, /PAGE_ERROR/);
   await call('browser_tabs', { action: 'close', tabId: roam.tabId });
-  // "Leave site?" dialogs are reported and answered instead of freezing the tab or silently losing the draft.
+  // A page with unsaved changes is never left behind the person's back, and never pulled to the front to ask:
+  // Lateef asks the page first and refuses, and a prompt the page opens anyway is answered without taking the front.
+  const fronts = () => worker.evaluate(async () => (await chrome.tabs.query({ active: true })).map(t => t.id));
   const guard = await call('browser_tabs', { action: 'new', url: fixture + 'guard' });
   const draft = (await call('browser_snapshot', { tabId: guard.tabId })).nodes.find(n => n.name === 'Draft').ref;
   await call('browser_input', { tabId: guard.tabId, action: 'type', ref: draft, text: 'unsaved words' }); // real input gives the page the activation it needs to ask
-  const leaving = await call('browser_navigate', { tabId: guard.tabId, url: fixture + 'full' });
-  assert.equal(leaving.dialog?.type, 'beforeunload', JSON.stringify(leaving));
+  const front = await fronts(); assert.ok(!front.includes(guard.tabId));
+  const refusedLeave = await client.callTool({ name: 'browser_navigate', arguments: { tabId: guard.tabId, url: fixture + 'full' } });
+  assert.equal(refusedLeave.isError, true); assert.match(refusedLeave.content[0].text, /UNSAVED_CHANGES/);
+  const refusedReload = await client.callTool({ name: 'browser_history', arguments: { tabId: guard.tabId, action: 'reload' } });
+  assert.equal(refusedReload.isError, true); assert.match(refusedReload.content[0].text, /UNSAVED_CHANGES/);
+  const keptOpen = await call('browser_tabs', { action: 'close', tabId: guard.tabId }); assert.equal(keptOpen.closed, false); assert.equal(keptOpen.unsaved, true, JSON.stringify(keptOpen));
+  assert.deepEqual(await fronts(), front, 'refusing never brings the tab to the front');
+  assert.equal(JSON.parse((await call('browser_evaluate', { tabId: guard.tabId, code: 'document.getElementById("draft").value' })).value), 'unsaved words', 'the draft is kept');
+  // discard:true on a step that keeps the same document (a fragment) must switch the page's protection back on.
+  await call('browser_navigate', { tabId: guard.tabId, url: fixture + 'guard#same', discard: true });
+  const rearmed = await client.callTool({ name: 'browser_navigate', arguments: { tabId: guard.tabId, url: fixture + 'full' } });
+  assert.equal(rearmed.isError, true, 'the page still protects its draft after a discard that did not leave'); assert.match(rearmed.content[0].text, /UNSAVED_CHANGES/);
+  // The page leaves on its own: Chrome shows the prompt, Lateef reports it and gives the person their tab back.
+  await call('browser_evaluate', { tabId: guard.tabId, code: 'setTimeout(() => { location.href = "/full"; }, 0), true' });
+  let prompt; for (let i = 0; i < 30 && !prompt?.dialog; i++) { prompt = await call('browser_dialog', { tabId: guard.tabId }); if (!prompt.dialog) await new Promise(r => setTimeout(r, 100)); }
+  assert.equal(prompt.dialog?.type, 'beforeunload', JSON.stringify(prompt)); await new Promise(r => setTimeout(r, 300));
+  assert.deepEqual(await fronts(), front, 'a prompt the page opens does not keep the front');
   const frozen = await client.callTool({ name: 'browser_text', arguments: { tabId: guard.tabId } }); assert.equal(frozen.isError, true); assert.match(frozen.content[0].text, /DIALOG_OPEN/);
-  assert.equal((await call('browser_dialog', { tabId: guard.tabId })).dialog.type, 'beforeunload');
-  const stayed = await call('browser_dialog', { tabId: guard.tabId, action: 'dismiss' }); assert.match(stayed.url, /\/guard$/);
+  const stayed = await call('browser_dialog', { tabId: guard.tabId, action: 'dismiss' }); assert.match(stayed.url, /\/guard(#same)?$/);
   assert.equal(JSON.parse((await call('browser_evaluate', { tabId: guard.tabId, code: 'document.getElementById("draft").value' })).value), 'unsaved words', 'dismiss keeps the unsaved draft');
-  const keptOpen = await call("browser_tabs", { action: "close", tabId: guard.tabId }); assert.equal(keptOpen.closed, false); assert.equal(keptOpen.dialog?.type, "beforeunload", JSON.stringify(keptOpen));
-  assert.equal((await call('browser_dialog', { tabId: guard.tabId, action: 'accept' })).closed, guard.tabId);
+  assert.equal((await call('browser_tabs', { action: 'close', tabId: guard.tabId, discard: true })).closed, guard.tabId, 'discard:true closes without a prompt');
+  assert.deepEqual(await fronts(), front);
   assert.equal((await call('browser_tabs', { action: 'close', tabId: guard.tabId })).alreadyClosed, true, 'closing again is safe');
   const editor = await call('browser_tabs', { action: 'new', url: fixture + 'editor' });
   const editors = (await call('browser_snapshot', { tabId: editor.tabId })).nodes;
@@ -295,12 +330,16 @@ test('real unpacked extension: background DOM workflow, MCP stdio, isolation and
   const blockedUpload = await second.callTool({name:'browser_upload',arguments:{tabId:tab.tabId,ref:fileInput.ref,expectedOrigin:new URL(fixture).origin,paths:[pdfPath]}});
   assert.equal(blockedUpload.isError,true);assert.match(blockedUpload.content[0].text,/TAB_NOT_SHARED/);assert.equal(uploaded.length,3);
   const beforeClosedWindow = await worker.evaluate(async () => { const window = await chrome.windows.create({ focused: false }); return window.id; });
-  // Close a separately selected empty window. Existing test tabs stay untouched;
-  // a closed binding must never trigger a replacement window.
+  // Close a separately selected empty window, as a browser restart does to every window ID. The binding must move to an
+  // existing window on its own, never by creating or focusing one, and the broker must learn the new window.
   const settings = await worker.evaluate(() => chrome.storage.local.get('connection'));
   await worker.evaluate(async id => { const { connection } = await chrome.storage.local.get('connection'); connection.windowId = id; await chrome.storage.local.set({ connection }); await chrome.windows.remove(id); }, beforeClosedWindow);
-  const refused = await client.callTool({ name: 'browser_tabs', arguments: { action: 'new', url: fixture } }); assert.equal(refused.isError, true); assert.match(refused.content[0].text, /WINDOW_CLOSED/);
+  const rebound = parse(await client.callTool({ name: 'browser_tabs', arguments: { action: 'new', url: fixture } }));
+  const boundTo = (await worker.evaluate(() => chrome.storage.local.get('connection'))).connection.windowId;
+  assert.notEqual(boundTo, beforeClosedWindow); assert.ok(before.windows.includes(boundTo)); assert.equal(rebound.windowId, boundTo);
   assert.deepEqual((await worker.evaluate(() => chrome.windows.getAll())).map(w => w.id), before.windows);
+  assert.equal([...broker.extensions.values()][0].windowId, boundTo);
+  await client.callTool({ name: 'browser_tabs', arguments: { action: 'close', tabId: rebound.tabId } });
   await worker.evaluate(connection => chrome.storage.local.set({ connection }), settings.connection);
   // Sharing must be explicitly initiated by our extension UI, and must never
   // give an agent permission to close a user-created tab.

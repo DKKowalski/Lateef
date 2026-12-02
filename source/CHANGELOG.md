@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0-beta.10
+
+Upgrading: update the companion and the extension together, then reload the extension.
+
+- No more re-pointing after a restart. Chrome gives windows new IDs when it restarts, so the paired window was lost and the popup had to be used again. Now, when the paired window is gone (or its ID belongs to a popup or incognito window), Lateef moves to the ordinary window you used last. It never creates or focuses a window, and never uses an incognito one.
+- Agent tabs no longer jump to the front to ask "Leave site?". Chrome brings a tab forward to show that prompt. Before closing, navigating, reloading or going back or forward, Lateef now asks the page itself, in every frame (a synthetic `beforeunload`, which shows nothing), and, if it would object, leaves the tab alone: `browser_tabs` close answers `closed:false, unsaved:true`, and navigate and history fail with `UNSAVED_CHANGES`. Passing `discard:true` leaves anyway, without a prompt, once the person agrees to lose the changes. A session that ends keeps such tabs as orphans without prompting. If the prompt opens anyway (the page opened it itself, or did not answer the check in time), the full control build puts the person's own tab back in front for tabs the agent opened; the prompt stays on the agent's tab for `browser_dialog`. The standard build puts it back only when it was Lateef's own close, navigation, reload or history step that caused it.
+- Typing by reference (`browser_input` type with ref) aims at a part of the element a pointer would actually hit, not only its centre, and checks that the cursor landed in it (through shadow roots) before typing. A click that swaps in a different editor (click-to-edit) is accepted. If the cursor is elsewhere, Lateef focuses the element directly, and if that fails too it types nothing and answers `TYPE_TARGET_MISSED`. Before, a click that missed the field typed into whichever field had the cursor, which on X looked like doubled text.
+
 ## 0.2.0-beta.9
 
 Upgrading: update the companion and the extension together, then reload the extension.

@@ -50,11 +50,29 @@ async function loaded(tabId) {
   return { ...metadata(await chrome.tabs.get(tabId)), loading: true };
 }
 
+// Agent tabs live only in an ordinary, non-incognito window.
+const usable = window => !!window && window.type === 'normal' && !window.incognito;
+// Chrome gives every window a new ID when it restarts, and may reuse an old ID for another window, so a remembered
+// window that is gone or unsuitable moves to the normal window used last instead of waiting for a click in the popup.
+// Lateef never creates or focuses a window to do this.
+async function liveWindow(windowId) {
+  const saved = await chrome.windows.get(windowId).catch(() => null);
+  if (usable(saved)) return saved;
+  const last = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => null);
+  const next = usable(last) ? last : (await chrome.windows.getAll({ windowTypes: ['normal'] })).find(usable);
+  if (!next) return null;
+  // Re-read before saving: a pairing, disconnect or explicit window choice may have landed meanwhile.
+  const config = await settings(); if (!config || config.windowId !== windowId) return next;
+  config.windowId = next.id; await chrome.storage.local.set({ connection: config });
+  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'window', windowId: next.id }));
+  return next;
+}
 async function selectedWindow() {
   const config = await settings();
   if (!config) fail('NOT_PAIRED', 'Pair the extension first.');
-  try { return await chrome.windows.get(config.windowId); }
-  catch { fail('WINDOW_CLOSED', 'The selected window was closed. Choose a window in the extension popup.'); }
+  const window = await liveWindow(config.windowId);
+  if (!window) fail('WINDOW_CLOSED', 'No ordinary Chrome window is open. Open a window and try again.');
+  return window;
 }
 async function owned(sessionId, tabId) {
   const records = await ownership(), record = records[tabId];
@@ -95,9 +113,76 @@ const dialogNote = tabId => {
     : 'Answer it with browser_dialog action:"accept" or "dismiss" before anything else.' } : {};
 };
 // Closing a tab can wait on a "Leave site?" dialog; this gives up waiting rather than holding every other command.
-async function closeTab(tabId) {
-  await Promise.race([chrome.tabs.remove(tabId).catch(() => {}), new Promise(resolve => setTimeout(resolve, 2500))]);
-  return !(await chrome.tabs.get(tabId).catch(() => null));
+// Chrome brings a tab to the front to show its "Leave site?" prompt, which would pull the person to an agent's tab. So
+// before leaving a page, ask the page itself whether it would object: dispatch a synthetic beforeunload in every frame,
+// which runs the page's handlers without any prompt. true: it would ask; false: it would not; null: no answer in time.
+const settle = (promise, ms, fallback) => Promise.race([promise, new Promise(resolve => setTimeout(() => resolve(fallback), ms))]);
+async function unsaved(tabId) {
+  const ask = chrome.scripting.executeScript({ target: { tabId, allFrames: true }, world: 'MAIN', injectImmediately: true, func: () => {
+    if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return false; // Chrome never prompts then
+    const event = document.createEvent('BeforeUnloadEvent'); event.initEvent('beforeunload', false, true);
+    window.dispatchEvent(event);
+    return event.defaultPrevented || (typeof event.returnValue === 'string' && event.returnValue !== '');
+  } }).then(results => results.some(frame => frame?.result === true), () => null);
+  return settle(ask, 1500, null);
+}
+// Only after the person agreed to lose the changes: switch off the page's "Leave site?" handling, in every frame, so
+// leaving shows no prompt. Handlers run in any order, so the two ways of asking are made to do nothing.
+// rearm() puts it back if the page is still there afterwards (a same-document history step, a fragment, a 204, a download).
+async function release(tabId) {
+  await settle(chrome.scripting.executeScript({ target: { tabId, allFrames: true }, world: 'MAIN', injectImmediately: true, func: () => {
+    if (window.__lateefReleased) return;
+    const preventDefault = Event.prototype.preventDefault, returnValue = Object.getOwnPropertyDescriptor(BeforeUnloadEvent.prototype, 'returnValue');
+    const handler = window.onbeforeunload, stop = event => { window.__lateefFired = true; event.stopImmediatePropagation(); };
+    window.onbeforeunload = null;
+    Event.prototype.preventDefault = function () { if (this.type !== 'beforeunload') return preventDefault.call(this); };
+    Object.defineProperty(BeforeUnloadEvent.prototype, 'returnValue', { configurable: true, get: () => '', set: () => {} });
+    window.addEventListener('beforeunload', stop, { capture: true });
+    window.__lateefReleased = () => {
+      Event.prototype.preventDefault = preventDefault; Object.defineProperty(BeforeUnloadEvent.prototype, 'returnValue', returnValue);
+      window.removeEventListener('beforeunload', stop, { capture: true }); if (window.onbeforeunload === null) window.onbeforeunload = handler;
+      delete window.__lateefReleased; delete window.__lateefFired;
+    };
+  } }).catch(() => {}), 1500);
+}
+async function rearm(tabId) {
+  await settle(chrome.scripting.executeScript({ target: { tabId, allFrames: true }, world: 'MAIN', func: async () => {
+    // A leave that is under way fires beforeunload a moment later; wait for it, so the page's handling is not back in time to ask.
+    for (let waited = 0; waited < 500 && window.__lateefReleased && !window.__lateefFired; waited += 50) await new Promise(resolve => setTimeout(resolve, 50));
+    window.__lateefReleased?.();
+  } }).catch(() => {}), 1500);
+}
+const UNSAVED = 'The page has unsaved changes, so Lateef left it as it is (Chrome would bring the tab to the front to ask). Ask the person; repeat with discard:true only if they agree to lose the changes.';
+// If a prompt opens anyway, put the person's own tab back in front; the prompt stays open on the agent's tab. Chrome
+// shows the prompt a moment after a reload or history step returns, so keep watching briefly.
+async function keepFront(tabId, run) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null), [front] = tab ? await chrome.tabs.query({ windowId: tab.windowId, active: true }) : [];
+  try { return await run(); }
+  finally {
+    if (front && front.id !== tabId) for (let end = Date.now() + 800; Date.now() < end;) {
+      const [now] = await chrome.tabs.query({ windowId: tab.windowId, active: true }).catch(() => []);
+      if (now?.id === tabId) { await chrome.tabs.update(front.id, { active: true }).catch(() => {}); break; }
+      if (now?.id !== front.id) break; // the person switched tabs themselves
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  }
+}
+// true: closed. 'unsaved': left open because the page would ask (or, with careful, could not say). false: Chrome kept it open.
+async function closeTab(tabId, { discard = false, careful = false } = {}) {
+  if (discard) await release(tabId);
+  else { const dirty = await unsaved(tabId); if (dirty || (careful && dirty === null)) return 'unsaved'; }
+  const closed = await keepFront(tabId, async () => {
+    await Promise.race([chrome.tabs.remove(tabId).catch(() => {}), new Promise(resolve => setTimeout(resolve, 2500))]);
+    return !(await chrome.tabs.get(tabId).catch(() => null));
+  });
+  if (!closed && discard) await rearm(tabId);
+  return closed;
+}
+// Before navigate, reload, back or forward: refuse on unsaved changes unless discard, and undo the release if the page stays.
+async function leaving(tab, params, run) {
+  if (!urlAllowed(tab.url)) return run();
+  if (params.discard === true) await release(tab.id); else if (await unsaved(tab.id)) fail('UNSAVED_CHANGES', UNSAVED);
+  try { return await keepFront(tab.id, run); } finally { if (params.discard === true) await rearm(tab.id); }
 }
 async function fullState() { return { available: !!chrome.debugger, on: !!chrome.debugger && (await chrome.storage.local.get('fullControl')).fullControl === true }; }
 async function attach(tabId) {
@@ -116,9 +201,22 @@ async function attach(tabId) {
 async function detach(tabId) { if (!full.attached.delete(tabId)) return; full.dialogs.delete(tabId); full.logs.delete(tabId); full.requests.delete(tabId); full.scale.delete(tabId); await chrome.debugger?.detach({ tabId }).catch(() => {}); }
 const cdp = (tabId, method, params) => Promise.race([chrome.debugger.sendCommand({ tabId }, method, params), new Promise((_, reject) => setTimeout(() => reject(Object.assign(new Error(`Chrome did not answer ${method} in time.`), { code: 'CDP_TIMEOUT' })), 10000))]);
 const keep = (list, entry) => { list.push(entry); if (list.length > 300) list.shift(); };
+// Which tab each window showed before the latest switch, so a switch Chrome makes to show a prompt can be undone.
+const fronts = new Map();
+chrome.tabs.onActivated.addListener(({ tabId, windowId }) => { const was = fronts.get(windowId); fronts.set(windowId, { tabId, previous: was?.tabId, at: Date.now() }); });
+async function restoreFront(tabId) {
+  if (!(await ownership())[tabId]?.created) return; // only an agent's own tab; a tab the person shared stays theirs
+  const tab = await chrome.tabs.get(tabId).catch(() => null), front = tab && fronts.get(tab.windowId);
+  if (tab?.active && front?.tabId === tabId && front.previous && Date.now() - front.at < 2000) await chrome.tabs.update(front.previous, { active: true }).catch(() => {});
+}
 chrome.debugger?.onEvent.addListener((source, method, params) => {
   const logs = full.logs.get(source.tabId), requests = full.requests.get(source.tabId); if (!logs) return;
-  if (method === 'Page.javascriptDialogOpening') { full.dialogs.set(source.tabId, { type: params.type, message: String(params.message || '').slice(0, 500), ...(params.type === 'prompt' ? { defaultPrompt: String(params.defaultPrompt || '').slice(0, 200) } : {}) }); return; }
+  if (method === 'Page.javascriptDialogOpening') {
+    full.dialogs.set(source.tabId, { type: params.type, message: String(params.message || '').slice(0, 500), ...(params.type === 'prompt' ? { defaultPrompt: String(params.defaultPrompt || '').slice(0, 200) } : {}) });
+    // Chrome brought the agent's tab to the front to show this prompt; give the person their tab back. The prompt stays open.
+    if (params.type === 'beforeunload') setTimeout(() => restoreFront(source.tabId), 50); // only this kind is shown by switching tabs
+    return;
+  }
   if (method === 'Page.javascriptDialogClosed') { full.dialogs.delete(source.tabId); return; }
   if (method === 'Runtime.consoleAPICalled') keep(logs, { level: params.type, text: params.args.map(arg => arg.value !== undefined ? String(arg.value) : arg.description || arg.type).join(' ').slice(0, 1000) });
   else if (method === 'Runtime.exceptionThrown') keep(logs, { level: 'exception', text: String(params.exceptionDetails.exception?.description || params.exceptionDetails.text).slice(0, 1000) });
@@ -255,8 +353,11 @@ async function waitFrames(tabId, params) {
 async function dispatch(sessionId, method, params) {
   const records = await ownership();
   if (method === 'session.close') {
-    for (const [id, record] of Object.entries(records)) if (record.sessionId === sessionId) {
-      if (record.created && !(await closeTab(Number(id)))) { records[id] = { sessionId: null, created: true, orphaned: Date.now() }; continue; } // kept: it holds unsaved changes
+      // In parallel, so many tabs still finish inside the deadline. A page that would ask, or could not say, is kept.
+    const mine = Object.entries(records).filter(([, record]) => record.sessionId === sessionId);
+    const outcomes = await Promise.all(mine.map(([id, record]) => record.created ? closeTab(Number(id), { careful: true }) : true));
+    for (const [index, [id, record]] of mine.entries()) {
+      if (outcomes[index] !== true) { records[id] = { sessionId: null, created: true, orphaned: Date.now() }; continue; } // kept: it holds unsaved changes
       await detach(Number(id)); if (!record.created) await presence(Number(id), 'remove');
       delete records[id];
     }
@@ -277,8 +378,9 @@ async function dispatch(sessionId, method, params) {
       if (!(await chrome.tabs.get(params.tabId).catch(() => null))) { if (records[params.tabId]) { delete records[params.tabId]; await saveOwnership(records); } return { closed: params.tabId, alreadyClosed: true }; }
       await owned(sessionId, params.tabId);
       if (!records[params.tabId]?.created) fail('NOT_OWNED', 'Shared user tabs are detached on session close, never closed by the agent.');
-      if (await closeTab(params.tabId)) { delete records[params.tabId]; await saveOwnership(records); return { closed: params.tabId }; }
-      return { closed: false, tabId: params.tabId, ...(full.dialogs.has(params.tabId) ? dialogNote(params.tabId) : { next: 'The page did not close; it is probably asking before leaving because of unsaved changes.' }) };
+      const outcome = await closeTab(params.tabId, { discard: params.discard === true });
+      if (outcome === true) { delete records[params.tabId]; await saveOwnership(records); return { closed: params.tabId }; }
+      return { closed: false, tabId: params.tabId, ...(full.dialogs.has(params.tabId) ? dialogNote(params.tabId) : outcome === 'unsaved' ? { unsaved: true, next: UNSAVED } : { next: 'The page did not close; it is probably showing "Leave site?" for unsaved changes. Ask the person to answer it.' }) };
     }
     if (params.action === 'adopt') {
       // Tabs left by a session that ended without closing them (its process was killed, or a tab kept unsaved changes).
@@ -317,13 +419,19 @@ async function dispatch(sessionId, method, params) {
     watchDownloads(sessionId);
     // Chrome's own back button skips pages the person never interacted with, which is every page an agent visits.
     // history.back() in the page moves exactly one entry, so that is used instead.
-    if (params.action === 'reload') await chrome.tabs.reload(tab.id);
+    // Wait for the reload to start, so beforeunload has run before rearm() could put the page's handling back.
+    if (params.action === 'reload') await leaving(tab, params, async () => {
+      await chrome.tabs.reload(tab.id);
+      for (const end = Date.now() + 1500; Date.now() < end && !full.dialogs.has(tab.id);) { if ((await chrome.tabs.get(tab.id)).status === 'loading') break; await new Promise(resolve => setTimeout(resolve, 50)); }
+    });
     else {
       if (!urlAllowed(tab.url)) fail('URL_BLOCKED', 'History works on http(s) pages only.');
       const before = tab.url, step = params.action === 'back' ? -1 : 1;
-      await chrome.scripting.executeScript({ target: { tabId: tab.id }, world: 'ISOLATED', func: delta => { history.go(delta); }, args: [step] });
-      const end = Date.now() + 2500; let moved = false;
-      while (Date.now() < end && !moved) { await new Promise(resolve => setTimeout(resolve, 100)); moved = (await chrome.tabs.get(tab.id)).url !== before; }
+      const moved = await leaving(tab, params, async () => {
+        await chrome.scripting.executeScript({ target: { tabId: tab.id }, world: 'ISOLATED', func: delta => { history.go(delta); }, args: [step] });
+        for (const end = Date.now() + 2500; Date.now() < end;) { await new Promise(resolve => setTimeout(resolve, 100)); if ((await chrome.tabs.get(tab.id)).url !== before) return true; }
+        return false;
+      });
       if (!moved) fail('NO_HISTORY', `There is no page to go ${params.action} to.`);
     }
     await new Promise(resolve => setTimeout(resolve, 200)); return loaded(tab.id);
@@ -336,7 +444,26 @@ async function dispatch(sessionId, method, params) {
       const [located] = await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, world: 'ISOLATED', func: domCommand, args: ['locate', { ref: params.ref }] });
       const spot = located?.result; if (!spot || spot.__quietError) fail(spot?.__quietError?.code || 'DOM_NO_RESULT', spot?.__quietError?.message || 'The element could not be located.');
       params = { ...params, x: spot.x, y: spot.y, units: 'css' };
-      if (params.action === 'type') { await fullCommand(tab, 'input', { ...params, action: 'click' }); params = { ...params, x: undefined, y: undefined }; }
+      if (params.action === 'type') {
+        // Remember which field had the cursor, so a click that opens a different editor (click-to-edit) is recognised.
+        const editing = (mark, args = []) => chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, world: 'ISOLATED', func: mark, args }).then(([result]) => result?.result, () => undefined);
+        await editing(() => { let at = document.activeElement; while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement; globalThis.__lateefBeforeType = at; globalThis.__lateefTypeMark = true; });
+        await fullCommand(tab, 'input', { ...params, action: 'click' }); const ref = params.ref; params = { ...params, x: undefined, y: undefined };
+        // A click that lands beside the field leaves the cursor elsewhere, and typed text then goes to the wrong place.
+        const check = fix => editing(domCommand, ['focused', { ref, fix }]);
+        const newEditor = () => editing(() => { let at = document.activeElement; while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
+          return globalThis.__lateefTypeMark === true && !!at && at !== globalThis.__lateefBeforeType && at !== document.body && (at.isContentEditable || at.matches('textarea, input:not([type=button],[type=submit],[type=checkbox],[type=radio],[type=file],[type=password])')); });
+        let ready = false;
+        // A different field counts only when the referenced element went away or was hidden by the click (an editor swapped
+        // in for it); otherwise a click that missed onto a neighbouring field would type there.
+        for (const end = Date.now() + 400; !ready && Date.now() < end;) {
+          const now = await check(false);
+          ready = now?.focused === true || ((now?.focused === undefined || now.shown === false) && await newEditor());
+          if (!ready) await new Promise(resolve => setTimeout(resolve, 80));
+        }
+        if (!ready) ready = (await check(true))?.focused === true;
+        if (!ready) fail('TYPE_TARGET_MISSED', 'The cursor did not land in that element, so nothing was typed. Take a fresh snapshot and try again, or click the field by coordinates from browser_screenshot and then type without a ref.');
+      }
     }
     if (!(method === 'input' && ['click', 'double_click', 'right_click', 'move', 'drag'].includes(params.action))) await presence(tab.id, 'note', { method, shared: !records[tab.id].created });
     if (method === 'input') watchDownloads(sessionId);
@@ -346,9 +473,11 @@ async function dispatch(sessionId, method, params) {
     watchDownloads(sessionId);
     if (!urlAllowed(params.url)) fail('URL_BLOCKED', 'Use an http(s) URL.');
     const before = tab.url;
-    await chrome.tabs.update(tab.id, { url: params.url }); // Never changes active/focused.
-    // A "Leave site?" dialog holds the old page with its status complete, so wait briefly for the load to start or a dialog.
-    for (let end = Date.now() + 1500; Date.now() < end && !full.dialogs.has(tab.id);) { const now = await chrome.tabs.get(tab.id); if (now.status === 'loading' || now.url !== before) break; await new Promise(resolve => setTimeout(resolve, 50)); }
+    await leaving(tab, params, async () => {
+      await chrome.tabs.update(tab.id, { url: params.url }); // Never activates the tab; keepFront only gives the person's tab back.
+      // A "Leave site?" dialog holds the old page with its status complete, so wait briefly for the load to start or a dialog.
+      for (let end = Date.now() + 1500; Date.now() < end && !full.dialogs.has(tab.id);) { const now = await chrome.tabs.get(tab.id); if (now.status === 'loading' || now.url !== before) break; await new Promise(resolve => setTimeout(resolve, 50)); }
+    });
     return loaded(tab.id);
   }
   if (!urlAllowed(tab.url)) fail('URL_BLOCKED', 'DOM tools operate on http(s) pages only.');
@@ -390,10 +519,14 @@ async function connect() {
   if (reconnecting || socket?.readyState === WebSocket.OPEN || socket?.readyState === WebSocket.CONNECTING) return;
   reconnecting = true;
   try {
-    const config = await settings(); if (!config) { chrome.alarms.clear('reconnect'); return; }
+    let config = await settings(); if (!config) { chrome.alarms.clear('reconnect'); return; }
     // A suspended or restarted worker gets no close event (sleep, idle shutdown), so a standing alarm is what brings the connection back.
     chrome.alarms.create('reconnect', { periodInMinutes: 0.5 });
     clearInterval(heartbeat);
+    // Bind to a window that exists now, so a restarted browser reports a live window from the first message.
+    // Then re-read, so the socket uses whatever pairing and window are stored now, not what was read before the awaits.
+    await liveWindow(config.windowId).catch(() => null);
+    config = await settings(); if (!config) { chrome.alarms.clear('reconnect'); return; }
     const connection = new WebSocket(`ws://127.0.0.1:${config.port}/extension`);
     socket = connection;
     // The broker must prove it holds this pairing before Lateef accepts a command from it; the token is never sent.
@@ -450,7 +583,7 @@ async function connect() {
 }
 
 async function popupMessage(msg) {
-  if (msg.type === 'status') { const config = await settings(); return { version: chrome.runtime.getManifest().version, status, windowId: config?.windowId, paired: !!config, sessions, presence: await presenceOn(), full: await fullState() }; }
+  if (msg.type === 'status') { const config = await settings(); if (config) await selectedWindow().catch(() => {}); return { version: chrome.runtime.getManifest().version, status, windowId: (await settings())?.windowId, paired: !!config, sessions, presence: await presenceOn(), full: await fullState() }; }
   if (msg.type === 'fullControl') {
     if (!chrome.debugger) fail('FULL_CONTROL_UNAVAILABLE', 'This is the standard Lateef extension.');
     await chrome.storage.local.set({ fullControl: !!msg.on });
@@ -464,7 +597,7 @@ async function popupMessage(msg) {
   }
   if (msg.type === 'pair') {
     if (!Number.isInteger(msg.port) || msg.port < 1 || msg.port > 65535 || !Number.isInteger(msg.windowId)) fail('BAD_SETUP', 'Invalid port or window.');
-    await chrome.windows.get(msg.windowId);
+    if (!usable(await chrome.windows.get(msg.windowId))) fail('BAD_WINDOW', 'Pair from an ordinary, non-incognito window.');
     const url = `http://127.0.0.1:${msg.port}/pair`, post = body => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     // The code is shown only by the real broker, so it must prove it knows the code before the code is sent to it.
     const challenge = nonce(), check = await post({ nonce: challenge });
@@ -478,7 +611,8 @@ async function popupMessage(msg) {
     socket = null; backoff = 1000; await connect(); return { paired: true };
   }
   if (msg.type === 'window') {
-    await chrome.windows.get(msg.windowId); const config = await settings(); if (!config) fail('NOT_PAIRED', 'Pair first.');
+    if (!usable(await chrome.windows.get(msg.windowId))) fail('BAD_WINDOW', 'Choose an ordinary, non-incognito window.');
+    const config = await settings(); if (!config) fail('NOT_PAIRED', 'Pair first.');
     config.windowId = msg.windowId; await chrome.storage.local.set({ connection: config });
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'window', windowId: msg.windowId })); else await connect();
     return { windowId: msg.windowId };

@@ -13,7 +13,7 @@ async function refresh() {
   $('detail').textContent = !state.paired ? '' : !connected ? 'Waiting for the Lateef companion. It starts with your AI client.' : here ? 'Agents work in this window.' : 'Agents work in another window.';
   $('status').dataset.state = connected ? 'ok' : state.paired ? 'warn' : 'off';
   $('pair').hidden = state.paired; $('connected').hidden = !state.paired;
-  $('window').hidden = here; $('presence').checked = state.presence !== false; $('full-row').hidden = !state.full?.available; $('full').checked = !!state.full?.on;
+  $('window').hidden = here || current.incognito || current.type !== 'normal'; $('presence').checked = state.presence !== false; $('full-row').hidden = !state.full?.available; $('full').checked = !!state.full?.on;
   $('sharing').hidden = !connected || !sessions.length; $('idle').hidden = !connected || sessions.length > 0;
   const key = JSON.stringify(sessions.map(session => [session.id, session.name]));
   if (key !== listed) { // Rebuild only on change so an open menu is not reset by the periodic refresh.

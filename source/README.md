@@ -4,7 +4,7 @@
 
 An independent MIT-licensed Chrome extension and local MCP companion for AI agents. Use an existing signed-in Chrome profile, an explicitly chosen window, and inactive agent tabs. No Claude executable, provider account, screenshots, desktop-control tools or debugger permission are required by the runtime.
 
-**0.2.0-beta.9 — developer beta.** The companion is on npm as `lateef`. The extension is loaded unpacked because it is not on the Chrome Web Store. macOS has everyday use; Linux and Windows pass the automated tests.
+**0.2.0-beta.10 — developer beta.** The companion is on npm as `lateef`. The extension is loaded unpacked because it is not on the Chrome Web Store. macOS has everyday use; Linux and Windows pass the automated tests.
 
 ## Install
 
@@ -49,7 +49,7 @@ Keep the extension folder in place. The store edition is not yet available. Clie
 
 Start with status, create a tab, snapshot, act using its references, verify, and close the owned tab. A new snapshot/find invalidates older references. Never automatically retry a mutation after a timeout: it may already have run.
 
-Each session sees only its own tabs and tabs explicitly shared through the popup. An agent cannot close a user-shared tab. A closed/moved selected window produces an error; there is no new-window or focus fallback. Arbitrary page scripts can still cause browser behaviour outside the bridge's guarantees.
+Each session sees only its own tabs and tabs explicitly shared through the popup. An agent cannot close a user-shared tab. If the selected window is gone, for example after Chrome restarts, Lateef moves to the ordinary (non-incognito) window you used last, or the first one open if that was incognito, without creating or focusing a window. With no window open, calls report WINDOW_CLOSED. Arbitrary page scripts can still cause browser behaviour outside the bridge's guarantees.
 
 ## Attachments
 
