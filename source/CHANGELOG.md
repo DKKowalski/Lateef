@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0-beta.15
+
+Upgrading: replace the files in the folder Chrome already loads (`npx lateef@0.2.0-beta.15 extension --full <that folder>`) and click reload on Lateef at chrome://extensions. Only the extension DOM script changed, so the companion does not need restarting.
+
+- Clicking an icon-only button, submit button, link, label or direct SVG reference whose hit target is an SVG (or other non-`HTMLElement`) node now dispatches a bubbling, cancelable, composed `click` event instead of throwing `spot.click is not a function`. Applied consistently to `browser_click`, custom dropdown option clicks, and `browser_fill` toggles.
+
 ## 0.2.0-beta.14
 
 Upgrading: update the companion and the extension together. Replace the files in the folder Chrome already loads (`npx lateef@0.2.0-beta.14 extension --full <that folder>`) and click reload on Lateef at chrome://extensions; then close your AI clients and run `npx lateef@latest stop` so the next session starts the new companion.

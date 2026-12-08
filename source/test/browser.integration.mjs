@@ -42,6 +42,23 @@ test('real unpacked extension: background DOM workflow, MCP stdio, isolation and
     if (req.url === '/ping') { res.end('pong'); return; }
     if (req.url === '/slate') { res.end('<!doctype html><title>Slate fixture</title><form id="commit" target="fw_lazy_commit" action="/committed"><input name="answer" aria-label="Answer" value="yes"><button type="submit">Save answers</button></form><iframe name="fw_lazy_commit" title="Commit frame" style="display:none"></iframe><form target="_blank" action="/elsewhere"><input type="checkbox" aria-label="Agree"><button type="submit">Open elsewhere</button></form>'); return; }
     if (req.url.startsWith('/committed')) { res.end('<!doctype html><title>Committed</title><p>Committed</p>'); return; }
+    if (req.url === '/svg') {
+      res.end(`<!doctype html><title>SVG click fixture</title>
+<button id="send" type="button" aria-label="Send now" style="width:48px;height:48px;padding:0;border:0"><svg width="48" height="48" viewBox="0 0 48 48" style="display:block"><path id="send-path" d="M0 0h48v48H0z" fill="#222"/></svg></button>
+<form id="icon-form" onsubmit="event.preventDefault();window.__svgLog.submits++"><button id="submit-icon" type="submit" aria-label="Submit icon" style="width:48px;height:48px;padding:0;border:0"><svg width="48" height="48" viewBox="0 0 48 48" style="display:block"><path d="M0 0h48v48H0z" fill="#333"/></svg></button></form>
+<a id="icon-link" href="#svg-arrived" aria-label="Icon link" style="display:inline-block;width:48px;height:48px"><svg width="48" height="48" viewBox="0 0 48 48" style="display:block"><path d="M0 0h48v48H0z" fill="#444"/></svg></a>
+<label id="icon-label" style="display:inline-block;width:48px;height:48px"><input id="icon-box" type="checkbox" style="display:none"><svg aria-label="Icon check" width="48" height="48" viewBox="0 0 48 48" style="display:block"><path d="M0 0h48v48H0z" fill="#555"/></svg></label>
+<svg id="direct-svg" role="button" aria-label="Direct SVG" width="48" height="48" viewBox="0 0 48 48" style="display:block"><path id="direct-path" d="M0 0h48v48H0z" fill="#666"/></svg>
+<svg id="svg-switch" role="switch" aria-checked="false" aria-label="SVG toggle" width="48" height="48" viewBox="0 0 48 48" style="display:block"><rect width="48" height="48" fill="#777"/></svg>
+<script>
+window.__svgLog = { sendClicks: 0, sendTarget: '', submitClicks: 0, submits: 0, directClicks: 0, directTarget: '' };
+document.getElementById('send').addEventListener('click', e => { window.__svgLog.sendClicks++; window.__svgLog.sendTarget = e.target.tagName.toLowerCase(); });
+document.getElementById('submit-icon').addEventListener('click', () => { window.__svgLog.submitClicks++; });
+document.getElementById('direct-svg').addEventListener('click', e => { window.__svgLog.directClicks++; window.__svgLog.directTarget = e.target.tagName.toLowerCase(); });
+document.getElementById('svg-switch').addEventListener('click', function () { this.setAttribute('aria-checked', String(this.getAttribute('aria-checked') !== 'true')); });
+</script>`);
+      return;
+    }
     if (req.url === '/dropdown') { res.end(`<!doctype html><title>Dropdown fixture</title>
 <label>Country <select id="country"><option value="">Choose</option><option value="GH">Ghana</option><option value="KE">Kenya</option></select></label>
 <span id="size-label">Size</span><button id="size" type="button" aria-haspopup="listbox" aria-labelledby="size-label" aria-expanded="false">Pick a size</button>
@@ -393,6 +410,19 @@ document.getElementById('country').addEventListener('change', e => { picked.text
   assert.equal(badSize.isError, true); assert.match(badSize.content[0].text, /BAD_VALUE.*Large/);
   await call('browser_fill', { tabId: drop.tabId, ref: ref('City'), value: 'Accra' }); assert.equal(await pickedText(), 'city:Accra', 'a typeahead picks the exact match, not Accra North');
   await call('browser_tabs', { action: 'close', tabId: drop.tabId });
+  // Clicking an icon-only button, submit button, link, label or SVG ref must fire one click and keep native activation.
+  const svg = await call('browser_tabs', { action: 'new', url: fixture + 'svg' });
+  const svgNodes = (await call('browser_snapshot', { tabId: svg.tabId })).nodes;
+  const svgRef = name => svgNodes.find(n => n.name === name).ref;
+  await call('browser_click', { tabId: svg.tabId, ref: svgRef('Send now') });
+  await call('browser_click', { tabId: svg.tabId, ref: svgRef('Submit icon') });
+  await call('browser_click', { tabId: svg.tabId, ref: svgRef('Icon link') });
+  await call('browser_click', { tabId: svg.tabId, ref: svgRef('Icon check') });
+  await call('browser_click', { tabId: svg.tabId, ref: svgRef('Direct SVG') });
+  assert.equal((await call('browser_fill', { tabId: svg.tabId, ref: svgRef('SVG toggle'), value: true })).checked, true);
+  const svgState = JSON.parse((await call('browser_evaluate', { tabId: svg.tabId, code: '({ ...window.__svgLog, hash: location.hash, checked: document.getElementById("icon-box").checked })' })).value);
+  assert.deepEqual(svgState, { sendClicks: 1, sendTarget: 'path', submitClicks: 1, submits: 1, directClicks: 1, directTarget: 'path', hash: '#svg-arrived', checked: true });
+  await call('browser_tabs', { action: 'close', tabId: svg.tabId });
   // A form that submits into a named iframe on the page stays in the tab; one that opens another window is refused.
   const slate = await call('browser_tabs', { action: 'new', url: fixture + 'slate' });
   const old = await call('browser_snapshot', { tabId: slate.tabId }), slateNodes = (await call('browser_snapshot', { tabId: slate.tabId })).nodes;

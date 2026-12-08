@@ -2,9 +2,20 @@
 
 **Your agent can browse. You can keep working.**
 
-An independent MIT-licensed Chrome extension and local MCP companion for AI agents. Use an existing signed-in Chrome profile, an explicitly chosen window, and inactive agent tabs. No Claude executable, provider account, screenshots, desktop-control tools or debugger permission are required by the standard extension; the optional full control build adds Chrome's debugger permission for screenshots, real input and scripts.
+Bring your signed-in Chrome profile to *any* MCP-compatible AI agent — Codex, Claude Code (across all accounts), Cursor, and others — without re-logging into isolated IDE browsers, without vendor lock-in, and without handing the agent blanket access to your whole browser.
 
-**0.2.0-beta.14 — developer beta.** The companion is on npm as `lateef`. The extension is loaded unpacked because it is not on the Chrome Web Store. macOS has everyday use; Linux and Windows pass the automated tests.
+An independent MIT-licensed Chrome extension and local MCP companion. Pair one existing Chrome window; each session opens its own inactive background tabs and only sees an existing tab if you explicitly share it. The standard Chrome Web Store build needs **no `debugger` permission**, no Claude executable, no provider account, and no desktop-control tools; the optional `--full` build adds opt-in Chrome debugger tools for screenshots, real input, console, network, and page scripts.
+
+### Why Lateef?
+
+| Alternative | The friction Lateef removes |
+|---|---|
+| **Isolated ADE / Playwright browsers** | Logged out of everything — constant SSO, 2FA, and passkey re-login friction on real SaaS tools. |
+| **`claude --chrome`** | Tied to Claude Code and a single Claude account; slower, screenshot-heavy, and interrupts active browsing. |
+| **Raw remote debugging (`--autoConnect`)** | Exposes your entire signed-in Chrome profile (every open tab, cookie, and session) over CDP. |
+| **Lateef** | Uses your real signed-in Chrome across *all* your agents/accounts, scoped strictly to per-session background tabs, with zero `debugger` permission in the standard build. |
+
+**0.2.0-beta.15 — developer beta.** The companion is on npm as `lateef`. The extension is loaded unpacked because it is not on the Chrome Web Store. macOS has everyday use; Linux and Windows pass the automated tests.
 
 **Measured.** On three small tasks, five runs each, Claude Code with Lateef used 38–53% fewer tokens than Claude Code with Claude in Chrome and finished in 28–43% of the time; all 45 runs were correct. Tasks, setup, limits and every raw run: [benchmarks/2026-12-02](https://github.com/DKKowalski/Lateef/tree/main/source/benchmarks/2026-12-02).
 
@@ -77,7 +88,7 @@ Only regular files are supported; symlinks are rejected where the OS supports no
 
 Snapshots/find: maxChars 500–20000 (default 8000), semantic depth 1–30 (default 12), 300 reference nodes and 20000 scanned elements. Layout wrappers do not consume semantic depth. Results include truncated, truncationReasons and effective limits. Find accepts maxChars/depth. Virtualized content absent from the DOM cannot be captured.
 
-Navigation waits up to ten seconds for document load, which does not imply SPA render completion. Poll for expected page content. Snapshots include iframes, and a reference that starts with `f<number>.` acts inside its frame. Closed shadow roots, password entry, downloads, arbitrary page JavaScript, canvas-only UI and trusted hardware events are unsupported. DOM fill on contenteditable offers the text to the editor as a plain-text paste, and falls back to replacing the element's contents; it does not preserve rich formatting, and in an editor that already has text the paste may be inserted rather than replace it. The grid/deep-wrapper changes passed local regressions, and a live snapshot of Gmail’s Sent list returned its rows and cells on 2026-11-13.
+Navigation waits up to ten seconds for document load, which does not imply SPA render completion. Poll for expected page content. Snapshots include iframes, and a reference that starts with `f<number>.` acts inside its frame. Closed shadow roots and password entry are unsupported. In the standard extension, arbitrary page JavaScript, screenshots, canvas-only UI, JavaScript dialogs and trusted hardware events are unsupported (use the opt-in `--full` build for those). DOM fill on contenteditable offers the text to the editor as a plain-text paste, and falls back to replacing the element's contents; it does not preserve rich formatting, and in an editor that already has text the paste may be inserted rather than replace it. The grid/deep-wrapper changes passed local regressions, and a live snapshot of Gmail’s Sent list returned its rows and cells on 2026-11-13.
 
 ## Updates, privacy and lifecycle
 

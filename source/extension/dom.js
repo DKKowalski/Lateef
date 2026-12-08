@@ -201,6 +201,10 @@ export function domCommand(method, params) {
     el.dispatchEvent(new Event('change', { bubbles: true }));
     return { attached: params.files.map(f => ({ name: f.name })), bytes: total, origin: location.origin, eventType: 'DOM' };
   }
+  // Only HTMLElements have .click(); SVG and MathML elements need a bubbling click event so native activation still runs.
+  const activate = (node, init) => typeof node.click === 'function'
+    ? node.click()
+    : node.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true, view: window, button: 0, ...init }));
   if (method === 'click') {
     const anchor = el.closest('a[href]');
     const target = anchor?.getAttribute('target') || document.querySelector('base')?.target;
@@ -236,7 +240,7 @@ export function domCommand(method, params) {
     pointer('pointerover', 0); spot.dispatchEvent(new MouseEvent('mouseover', { ...at, buttons: 0 }));
     pointer('pointerdown', 1); spot.dispatchEvent(new MouseEvent('mousedown', { ...at, buttons: 1 }));
     pointer('pointerup', 0); spot.dispatchEvent(new MouseEvent('mouseup', { ...at, buttons: 0 }));
-    if (spot.isConnected) spot.click(); return { clicked: params.ref };
+    if (spot.isConnected) activate(spot, { ...at, buttons: 0 }); return { clicked: params.ref };
   }
   if (method === 'hover') {
     // Opens menus and tooltips that listen for the pointer. These are DOM events, not a real pointer.
@@ -272,7 +276,7 @@ export function domCommand(method, params) {
     const box = target.getBoundingClientRect(), at = { clientX: box.left + box.width / 2, clientY: box.top + box.height / 2, bubbles: true, cancelable: true, composed: true, view: window, button: 0 };
     target.dispatchEvent(new PointerEvent('pointerdown', { ...at, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true })); target.dispatchEvent(new MouseEvent('mousedown', { ...at, buttons: 1 }));
     target.dispatchEvent(new PointerEvent('pointerup', { ...at, buttons: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true })); target.dispatchEvent(new MouseEvent('mouseup', { ...at, buttons: 0 }));
-    if (target.isConnected) target.click();
+    if (target.isConnected) activate(target, { ...at, buttons: 0 });
   };
   // Wait up to a second for the options, then click the one whose label matches (exactly, ignoring case; else the only
   // one that contains the text). open: press the control first. required: refuse when nothing matches.
@@ -296,7 +300,7 @@ export function domCommand(method, params) {
     if (el.matches('input[type=checkbox],input[type=radio]') || control || ariaToggle(el)) {
       if (typeof params.value !== 'boolean') throw new Error('BAD_VALUE: a checkbox, radio or switch takes true or false');
       const now = () => control ? control.checked : el.matches('input') ? el.checked : el.getAttribute('aria-checked') === 'true' || el.getAttribute('aria-selected') === 'true';
-      if (now() !== params.value) el.click();
+      if (now() !== params.value) activate(el);
       return { filled: params.ref, checked: now() };
     } else if (el.matches('select')) {
       // A person picks by the label they see; the option's value is often a code ("GH" for Ghana). Match either.
