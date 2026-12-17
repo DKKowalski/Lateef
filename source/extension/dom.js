@@ -201,10 +201,15 @@ export function domCommand(method, params) {
     el.dispatchEvent(new Event('change', { bubbles: true }));
     return { attached: params.files.map(f => ({ name: f.name })), bytes: total, origin: location.origin, eventType: 'DOM' };
   }
-  // Only HTMLElements have .click(); SVG and MathML elements need a bubbling click event so native activation still runs.
-  const activate = (node, init) => typeof node.click === 'function'
-    ? node.click()
-    : node.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true, view: window, button: 0, ...init }));
+  const activate = (node, init) => {
+    if (!node.isConnected) throw new Error('ELEMENT_CHANGED: pointer events ran but the target was removed before click; an earlier handler may have acted. Inspect the page before retrying.');
+    // .click() creates a keyboard/programmatic-style event (detail 0, coordinates 0, no mouse pointer identity).
+    // Complete an explicit pointer sequence with the same mouse and coordinates; keep native activation and cancellation.
+    if (init) return node.dispatchEvent(new PointerEvent('click', { ...init, detail: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
+    // A fill's single activation still uses native HTML behavior; SVG/MathML have no .click().
+    return typeof node.click === 'function' ? node.click()
+      : node.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true, view: window, button: 0 }));
+  };
   if (method === 'click') {
     const anchor = el.closest('a[href]');
     const target = anchor?.getAttribute('target') || document.querySelector('base')?.target;
@@ -238,9 +243,9 @@ export function domCommand(method, params) {
     const hit = document.elementFromPoint(at.clientX, at.clientY), spot = hit && el.contains(hit) ? hit : el;
     const pointer = (type, buttons) => spot.dispatchEvent(new PointerEvent(type, { ...at, buttons, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
     pointer('pointerover', 0); spot.dispatchEvent(new MouseEvent('mouseover', { ...at, buttons: 0 }));
-    pointer('pointerdown', 1); spot.dispatchEvent(new MouseEvent('mousedown', { ...at, buttons: 1 }));
-    pointer('pointerup', 0); spot.dispatchEvent(new MouseEvent('mouseup', { ...at, buttons: 0 }));
-    if (spot.isConnected) activate(spot, { ...at, buttons: 0 }); return { clicked: params.ref };
+    pointer('pointerdown', 1); spot.dispatchEvent(new MouseEvent('mousedown', { ...at, buttons: 1, detail: 1 }));
+    pointer('pointerup', 0); spot.dispatchEvent(new MouseEvent('mouseup', { ...at, buttons: 0, detail: 1 }));
+    activate(spot, { ...at, buttons: 0 }); return { clicked: params.ref, eventType: 'DOM', trusted: false };
   }
   if (method === 'hover') {
     // Opens menus and tooltips that listen for the pointer. These are DOM events, not a real pointer.
@@ -274,9 +279,9 @@ export function domCommand(method, params) {
   };
   const press = target => {
     const box = target.getBoundingClientRect(), at = { clientX: box.left + box.width / 2, clientY: box.top + box.height / 2, bubbles: true, cancelable: true, composed: true, view: window, button: 0 };
-    target.dispatchEvent(new PointerEvent('pointerdown', { ...at, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true })); target.dispatchEvent(new MouseEvent('mousedown', { ...at, buttons: 1 }));
-    target.dispatchEvent(new PointerEvent('pointerup', { ...at, buttons: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true })); target.dispatchEvent(new MouseEvent('mouseup', { ...at, buttons: 0 }));
-    if (target.isConnected) activate(target, { ...at, buttons: 0 });
+    target.dispatchEvent(new PointerEvent('pointerdown', { ...at, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true })); target.dispatchEvent(new MouseEvent('mousedown', { ...at, buttons: 1, detail: 1 }));
+    target.dispatchEvent(new PointerEvent('pointerup', { ...at, buttons: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true })); target.dispatchEvent(new MouseEvent('mouseup', { ...at, buttons: 0, detail: 1 }));
+    activate(target, { ...at, buttons: 0 });
   };
   // Wait up to a second for the options, then click the one whose label matches (exactly, ignoring case; else the only
   // one that contains the text). open: press the control first. required: refuse when nothing matches.

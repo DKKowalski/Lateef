@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0-beta.16
+
+Upgrading: update the companion and the extension together. Chrome Web Store installs update by themselves; for an unpacked install, replace the files in the folder Chrome already loads (`npx lateef@0.2.0-beta.16 extension --full <that folder>`) and click reload on Lateef at chrome://extensions. Then close your AI clients and run `npx lateef@latest stop` so the next session starts the new companion.
+
+- `browser_click` finishes its press with a click from the same mouse: the same pointer, the same coordinates and a click count of 1. Before, the last click looked like a keyboard-style click with no position, and controls that check the click matches the press (such as Reddit's flair picker) ignored it. Clicks are still untrusted DOM events; nothing impersonates real input.
+- If the page removes or replaces the target while it is being pressed, `browser_click` now fails with `ELEMENT_CHANGED` instead of reporting `clicked`, and warns that the page may already have acted, so an agent checks before repeating.
+- The extension's version number is now 0.2.0.16 (it was 0.2.0 for every beta), so the Chrome Web Store can deliver it as an update. Each release raises the last number.
+- The `browser_click` description tells agents that a successful click means the events were sent, not that the app accepted them, and to check the page before retrying anything that changes data.
+
 ## 0.2.0-beta.15
 
 Upgrading: replace the files in the folder Chrome already loads (`npx lateef@0.2.0-beta.15 extension --full <that folder>`) and click reload on Lateef at chrome://extensions. Only the extension DOM script changed, so the companion does not need restarting.

@@ -10,12 +10,12 @@ An independent MIT-licensed Chrome extension and local MCP companion. Pair one e
 
 | Alternative | The friction Lateef removes |
 |---|---|
-| **Isolated ADE / Playwright browsers** | Logged out of everything — constant SSO, 2FA, and passkey re-login friction on real SaaS tools. |
+| **Isolated ADE / Playwright browsers** | Logged out of everything — Google blocks sign-in outright (*"This browser or app may not be secure"*), and other SaaS tools force constant SSO, 2FA, and passkey re-logins. |
 | **`claude --chrome`** | Tied to Claude Code and a single Claude account; slower, screenshot-heavy, and interrupts active browsing. |
 | **Raw remote debugging (`--autoConnect`)** | Exposes your entire signed-in Chrome profile (every open tab, cookie, and session) over CDP. |
 | **Lateef** | Uses your real signed-in Chrome across *all* your agents/accounts, scoped strictly to per-session background tabs, with zero `debugger` permission in the standard build. |
 
-**0.2.0-beta.15 — developer beta.** The companion is on npm as `lateef`. The extension is loaded unpacked because it is not on the Chrome Web Store. macOS has everyday use; Linux and Windows pass the automated tests.
+**0.2.0-beta.16 — developer beta.** The companion is on npm as `lateef` and the standard extension is on the [Chrome Web Store](https://chromewebstore.google.com/detail/lateef/achabmpneemhffpmhhkhdcahmdbeango). macOS has everyday use; Linux and Windows pass the automated tests.
 
 **Measured.** On three small tasks, five runs each, Claude Code with Lateef used 38–53% fewer tokens than Claude Code with Claude in Chrome and finished in 28–43% of the time; all 45 runs were correct. Tasks, setup, limits and every raw run: [benchmarks/2026-12-02](https://github.com/DKKowalski/Lateef/tree/main/source/benchmarks/2026-12-02).
 
@@ -24,7 +24,7 @@ An independent MIT-licensed Chrome extension and local MCP companion. Pair one e
 Requires Node.js 22+, Chrome, and an MCP-compatible client.
 
 1. Register Lateef with your AI client: `npx lateef install codex` (or `claude`, or `cursor`). It uses the client's own command where there is one and keeps a copy of any config file it changes. For another client, run `npx lateef config` and paste the result into its MCP settings; add `--toml` for TOML.
-2. Run `npx lateef extension`. It copies the extension to `~/lateef-extension`. In the intended Chrome profile, open `chrome://extensions`, enable Developer mode and load that folder unpacked.
+2. Install the [Lateef extension from the Chrome Web Store](https://chromewebstore.google.com/detail/lateef/achabmpneemhffpmhhkhdcahmdbeango) in your intended Chrome profile. *(Prefer to load unpacked from source? Run `npx lateef extension`, then open `chrome://extensions`, enable Developer mode, and load `~/lateef-extension`.)*
 3. Run `npx lateef pair`. Enter the displayed one-time code and port in Lateef's popup in the intended existing Chrome window. Do not share the code.
 4. Start a new session in your client and run `npx lateef doctor`. Confirm that `browser_status` returns the expected browser and current capabilities.
 
@@ -40,7 +40,7 @@ claude --mcp-config "$(npx -y lateef@latest config)"
 
 `lateef config` prints the MCP configuration, and `--mcp-config` accepts it inline. Because `@latest` is resolved each time, this never falls behind a release. Add `--strict-mcp-config` to load only Lateef. An alias makes it one word: `alias claude-lateef='claude --mcp-config "$(npx -y lateef@latest config)"'`. Register Lateef natively like this rather than through a hand-made stdio-to-HTTP bridge: a bridge started as a background task can be killed by the client's time limits, and it doesn't renew the session lease, so its tabs end up orphaned. If a session was started before Lateef was installed, start a new one.
 
-Keep the extension folder in place. The store edition is not yet available. Clients need both the local companion and extension: installing the extension alone does not configure the AI client.
+Clients need both the local companion and the Chrome extension: installing the extension alone does not configure the AI client. If you loaded an unpacked build instead of the Chrome Web Store edition, keep its folder in place.
 
 ## Browser tools
 

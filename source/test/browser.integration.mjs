@@ -42,6 +42,20 @@ test('real unpacked extension: background DOM workflow, MCP stdio, isolation and
     if (req.url === '/ping') { res.end('pong'); return; }
     if (req.url === '/slate') { res.end('<!doctype html><title>Slate fixture</title><form id="commit" target="fw_lazy_commit" action="/committed"><input name="answer" aria-label="Answer" value="yes"><button type="submit">Save answers</button></form><iframe name="fw_lazy_commit" title="Commit frame" style="display:none"></iframe><form target="_blank" action="/elsewhere"><input type="checkbox" aria-label="Agree"><button type="submit">Open elsewhere</button></form>'); return; }
     if (req.url.startsWith('/committed')) { res.end('<!doctype html><title>Committed</title><p>Committed</p>'); return; }
+    if (req.url === '/pointer-click') {
+      res.end(`<!doctype html><title>Pointer activation fixture</title>
+<main style="padding:80px"><button id="commit" style="width:140px;height:48px">Commit flair</button><output id="result">Committed 0</output>
+<button id="replace" onmousedown="this.replaceWith(this.cloneNode(true))">Replace during press</button></main>
+<script>
+window.__pointerClicks = []; let down, count = 0;
+const commit = document.getElementById('commit');
+commit.addEventListener('pointerdown', e => { down = { id:e.pointerId, kind:e.pointerType, x:e.clientX, y:e.clientY }; });
+commit.addEventListener('click', e => {
+  window.__pointerClicks.push({ detail:e.detail, pointerId:e.pointerId, pointerType:e.pointerType, x:e.clientX, y:e.clientY, trusted:e.isTrusted });
+  if (down && e.pointerId === down.id && e.pointerType === down.kind && e.detail === 1 && e.clientX === down.x && e.clientY === down.y) document.getElementById('result').textContent = 'Committed ' + ++count;
+});
+</script>`); return;
+    }
     if (req.url === '/svg') {
       res.end(`<!doctype html><title>SVG click fixture</title>
 <button id="send" type="button" aria-label="Send now" style="width:48px;height:48px;padding:0;border:0"><svg width="48" height="48" viewBox="0 0 48 48" style="display:block"><path id="send-path" d="M0 0h48v48H0z" fill="#222"/></svg></button>
@@ -410,6 +424,22 @@ document.getElementById('country').addEventListener('change', e => { picked.text
   assert.equal(badSize.isError, true); assert.match(badSize.content[0].text, /BAD_VALUE.*Large/);
   await call('browser_fill', { tabId: drop.tabId, ref: ref('City'), value: 'Accra' }); assert.equal(await pickedText(), 'city:Accra', 'a typeahead picks the exact match, not Accra North');
   await call('browser_tabs', { action: 'close', tabId: drop.tabId });
+  // Compare a press-aware control with native browser input; the final click must describe the same pointer.
+  const pointerTab = await call('browser_tabs', { action: 'new', url: fixture + 'pointer-click' });
+  const pointerPage = context.pages().find(page => page.url() === fixture + 'pointer-click');
+  await pointerPage.getByRole('button', { name: 'Commit flair', exact: true }).click();
+  assert.equal(await pointerPage.locator('#result').textContent(), 'Committed 1', 'the fixture accepts native input');
+  const pointerNodes = (await call('browser_snapshot', { tabId: pointerTab.tabId })).nodes;
+  await call('browser_click', { tabId: pointerTab.tabId, ref: pointerNodes.find(n => n.name === 'Commit flair').ref });
+  assert.equal(await pointerPage.locator('#result').textContent(), 'Committed 2', 'DOM click preserves mouse coordinates, pointer identity and click count');
+  const clickEvents = await pointerPage.evaluate(() => window.__pointerClicks);
+  assert.equal(clickEvents.length, 2, 'one click per activation');
+  assert.equal(clickEvents[0].trusted, true);
+  assert.equal(clickEvents[1].trusted, false, 'DOM input never impersonates trusted browser input');
+  const removedTarget = await client.callTool({ name: 'browser_click', arguments: { tabId: pointerTab.tabId, ref: pointerNodes.find(n => n.name === 'Replace during press').ref } });
+  assert.equal(removedTarget.isError, true, 'a target removed during the press cannot be reported as clicked');
+  assert.match(removedTarget.content[0].text, /ELEMENT_CHANGED.*may have acted/);
+  await call('browser_tabs', { action: 'close', tabId: pointerTab.tabId });
   // Clicking an icon-only button, submit button, link, label or SVG ref must fire one click and keep native activation.
   const svg = await call('browser_tabs', { action: 'new', url: fixture + 'svg' });
   const svgNodes = (await call('browser_snapshot', { tabId: svg.tabId })).nodes;
