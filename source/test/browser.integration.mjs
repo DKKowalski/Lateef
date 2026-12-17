@@ -43,16 +43,34 @@ test('real unpacked extension: background DOM workflow, MCP stdio, isolation and
     if (req.url === '/slate') { res.end('<!doctype html><title>Slate fixture</title><form id="commit" target="fw_lazy_commit" action="/committed"><input name="answer" aria-label="Answer" value="yes"><button type="submit">Save answers</button></form><iframe name="fw_lazy_commit" title="Commit frame" style="display:none"></iframe><form target="_blank" action="/elsewhere"><input type="checkbox" aria-label="Agree"><button type="submit">Open elsewhere</button></form>'); return; }
     if (req.url.startsWith('/committed')) { res.end('<!doctype html><title>Committed</title><p>Committed</p>'); return; }
     if (req.url === '/pointer-click') {
+      // Positions are deliberately fractional: the button's centre is 158.5, 123.5.
       res.end(`<!doctype html><title>Pointer activation fixture</title>
-<main style="padding:80px"><button id="commit" style="width:140px;height:48px">Commit flair</button><output id="result">Committed 0</output>
-<button id="replace" onmousedown="this.replaceWith(this.cloneNode(true))">Replace during press</button></main>
+<main><button id="commit" style="position:absolute;left:88px;top:100px;width:141px;height:47px">Commit flair</button><output id="result" style="position:absolute;top:10px">Committed 0</output>
+<button id="replace" style="position:absolute;left:0;top:200px" onmousedown="this.replaceWith(this.cloneNode(true))">Replace during press</button>
+<button id="lock" style="position:absolute;left:0;top:250px">Lock on press</button>
+<button id="star" style="position:absolute;left:0;top:300px;width:60px;height:40px" aria-label="Star"><span id="icon" style="display:block;width:60px;height:40px">*</span></button>
+<button id="colour" role="combobox" aria-controls="colours" style="position:absolute;left:0;top:350px">Colour</button><output id="picked" style="position:absolute;left:200px;top:350px"></output></main>
 <script>
-window.__pointerClicks = []; let down, count = 0;
+window.__events = []; window.__lock = { downs: 0, clicks: 0 }; window.__starClicks = 0; let down = null, count = 0;
 const commit = document.getElementById('commit');
-commit.addEventListener('pointerdown', e => { down = { id:e.pointerId, kind:e.pointerType, x:e.clientX, y:e.clientY }; });
+for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) commit.addEventListener(type, e => window.__events.push({ type, x: e.clientX, y: e.clientY, pointerId: e.pointerId, pointerType: e.pointerType, detail: e.detail, trusted: e.isTrusted }));
+commit.addEventListener('pointerdown', e => { down = { id: e.pointerId, kind: e.pointerType, x: Math.floor(e.clientX), y: Math.floor(e.clientY) }; });
 commit.addEventListener('click', e => {
-  window.__pointerClicks.push({ detail:e.detail, pointerId:e.pointerId, pointerType:e.pointerType, x:e.clientX, y:e.clientY, trusted:e.isTrusted });
-  if (down && e.pointerId === down.id && e.pointerType === down.kind && e.detail === 1 && e.clientX === down.x && e.clientY === down.y) document.getElementById('result').textContent = 'Committed ' + ++count;
+  const same = down && e.pointerId === down.id && e.pointerType === down.kind && e.detail === 1 && Math.floor(e.clientX) === down.x && Math.floor(e.clientY) === down.y;
+  down = null; if (same) document.getElementById('result').textContent = 'Committed ' + ++count;
+});
+const lock = document.getElementById('lock');
+lock.addEventListener('mousedown', () => { window.__lock.downs++; lock.disabled = true; });
+lock.addEventListener('click', () => { window.__lock.clicks++; });
+document.getElementById('star').addEventListener('click', () => { window.__starClicks++; });
+document.getElementById('icon').addEventListener('mousedown', e => { const icon = e.target.cloneNode(true); icon.id = 'icon2'; e.target.replaceWith(icon); });
+const colour = document.getElementById('colour');
+colour.addEventListener('click', () => {
+  if (document.getElementById('colours')) return;
+  const list = document.createElement('ul'); list.id = 'colours'; list.setAttribute('role', 'listbox'); list.style.cssText = 'position:absolute;left:0;top:380px';
+  for (const name of ['Red', 'Blue']) { const li = document.createElement('li'); li.setAttribute('role', 'option'); li.textContent = name;
+    li.addEventListener('mousedown', () => { document.getElementById('picked').textContent = name; list.remove(); }); list.append(li); }
+  document.querySelector('main').append(list);
 });
 </script>`); return;
     }
@@ -424,21 +442,33 @@ document.getElementById('country').addEventListener('change', e => { picked.text
   assert.equal(badSize.isError, true); assert.match(badSize.content[0].text, /BAD_VALUE.*Large/);
   await call('browser_fill', { tabId: drop.tabId, ref: ref('City'), value: 'Accra' }); assert.equal(await pickedText(), 'city:Accra', 'a typeahead picks the exact match, not Accra North');
   await call('browser_tabs', { action: 'close', tabId: drop.tabId });
-  // Compare a press-aware control with native browser input; the final click must describe the same pointer.
+  // Compare a press-aware control with native browser input; the final click must describe the same pointer as the press.
   const pointerTab = await call('browser_tabs', { action: 'new', url: fixture + 'pointer-click' });
   const pointerPage = context.pages().find(page => page.url() === fixture + 'pointer-click');
   await pointerPage.getByRole('button', { name: 'Commit flair', exact: true }).click();
   assert.equal(await pointerPage.locator('#result').textContent(), 'Committed 1', 'the fixture accepts native input');
-  const pointerNodes = (await call('browser_snapshot', { tabId: pointerTab.tabId })).nodes;
-  await call('browser_click', { tabId: pointerTab.tabId, ref: pointerNodes.find(n => n.name === 'Commit flair').ref });
-  assert.equal(await pointerPage.locator('#result').textContent(), 'Committed 2', 'DOM click preserves mouse coordinates, pointer identity and click count');
-  const clickEvents = await pointerPage.evaluate(() => window.__pointerClicks);
-  assert.equal(clickEvents.length, 2, 'one click per activation');
-  assert.equal(clickEvents[0].trusted, true);
-  assert.equal(clickEvents[1].trusted, false, 'DOM input never impersonates trusted browser input');
-  const removedTarget = await client.callTool({ name: 'browser_click', arguments: { tabId: pointerTab.tabId, ref: pointerNodes.find(n => n.name === 'Replace during press').ref } });
+  await pointerPage.evaluate(() => { window.__events = []; });
+  const pointerNodes = (await call('browser_snapshot', { tabId: pointerTab.tabId })).nodes, pointerRef = name => pointerNodes.find(n => n.name === name).ref;
+  const clicked = await call('browser_click', { tabId: pointerTab.tabId, ref: pointerRef('Commit flair') });
+  assert.equal(clicked.trusted, false, 'DOM input never claims to be trusted');
+  assert.equal(await pointerPage.locator('#result').textContent(), 'Committed 2', 'DOM click keeps the press pointer, position and click count');
+  const events = await pointerPage.evaluate(() => window.__events);
+  assert.deepEqual(events.map(e => e.type), ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'], 'one ordered press, one click');
+  assert.ok(events.every(e => e.x === 158 && e.y === 123), 'whole-pixel coordinates at the centre, identical on every event: ' + JSON.stringify(events.map(e => [e.x, e.y])));
+  assert.ok(events.every(e => !e.trusted));
+  assert.deepEqual(events.filter(e => e.type.startsWith('pointer') || e.type === 'click').map(e => [e.pointerId, e.pointerType]), [[1, 'mouse'], [1, 'mouse'], [1, 'mouse']]);
+  assert.deepEqual(events.filter(e => e.type !== 'pointerdown' && e.type !== 'pointerup').map(e => e.detail), [1, 1, 1], 'mousedown, mouseup and click each count one click');
+  const removedTarget = await client.callTool({ name: 'browser_click', arguments: { tabId: pointerTab.tabId, ref: pointerRef('Replace during press') } });
   assert.equal(removedTarget.isError, true, 'a target removed during the press cannot be reported as clicked');
   assert.match(removedTarget.content[0].text, /ELEMENT_CHANGED.*may have acted/);
+  const locked = await call('browser_click', { tabId: pointerTab.tabId, ref: pointerRef('Lock on press') });
+  assert.deepEqual(await pointerPage.evaluate(() => window.__lock), { downs: 1, clicks: 0 }, 'a control that disables itself on press gets no click, as in a browser');
+  assert.equal(locked.activated, false);
+  await call('browser_click', { tabId: pointerTab.tabId, ref: pointerRef('Star') });
+  assert.equal(await pointerPage.evaluate(() => window.__starClicks), 1, 'replacing only the icon inside a button still clicks the button');
+  const picked = await call('browser_fill', { tabId: pointerTab.tabId, ref: pointerRef('Colour'), value: 'Blue' });
+  assert.equal(picked.chose, 'Blue', 'an option that selects on mousedown and closes its list still reports the choice');
+  assert.equal(await pointerPage.locator('#picked').textContent(), 'Blue');
   await call('browser_tabs', { action: 'close', tabId: pointerTab.tabId });
   // Clicking an icon-only button, submit button, link, label or SVG ref must fire one click and keep native activation.
   const svg = await call('browser_tabs', { action: 'new', url: fixture + 'svg' });

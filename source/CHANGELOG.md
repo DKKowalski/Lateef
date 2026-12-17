@@ -4,8 +4,11 @@
 
 Upgrading: update the companion and the extension together. Chrome Web Store installs update by themselves; for an unpacked install, replace the files in the folder Chrome already loads (`npx lateef@0.2.0-beta.16 extension --full <that folder>`) and click reload on Lateef at chrome://extensions. Then close your AI clients and run `npx lateef@latest stop` so the next session starts the new companion.
 
-- `browser_click` finishes its press with a click from the same mouse: the same pointer, the same coordinates and a click count of 1. Before, the last click looked like a keyboard-style click with no position, and controls that check the click matches the press (such as Reddit's flair picker) ignored it. Clicks are still untrusted DOM events; nothing impersonates real input.
-- If the page removes or replaces the target while it is being pressed, `browser_click` now fails with `ELEMENT_CHANGED` instead of reporting `clicked`, and warns that the page may already have acted, so an agent checks before repeating.
+- `browser_click` finishes its press with a click from the same mouse: the same pointer, the same whole-pixel position and a click count of 1. Before, the last click looked like a keyboard-style click with no position, and controls that check the click matches the press (such as Reddit's flair picker) ignored it. Links that open in another tab get the same press. Clicks are still untrusted DOM events; nothing impersonates real input.
+- A control that disables itself while being pressed gets no click, as in a browser, and `browser_click` answers `activated: false` instead of risking a second submission. Controls disabled by a surrounding `<fieldset>` count as disabled.
+- If the page removes the element while it is being pressed, `browser_click` fails with `ELEMENT_CHANGED` and warns that the page may already have acted. If the page only replaces something inside it (an icon in a button), the click goes to the element, as a browser's would.
+- A dropdown option that picks itself on mousedown and closes its list is reported as chosen.
+- The popup tells two sessions of the same client apart: "claude-code (1)" and "claude-code (2)". A long client name wraps inside the Share button instead of spilling out of it, the activity line wraps to show the site, and hovering a name shows it in full.
 - The extension's version number is now 0.2.0.16 (it was 0.2.0 for every beta), so the Chrome Web Store can deliver it as an update. Each release raises the last number.
 - The `browser_click` description tells agents that a successful click means the events were sent, not that the app accepted them, and to check the page before retrying anything that changes data.
 

@@ -156,7 +156,7 @@ export function domCommand(method, params) {
     throw new Error(`STALE_REFERENCE: ${params.ref} was removed from the page after the snapshot; take a new snapshot`);
   }
   if (method === 'scroll') { el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }); return { scrolledTo: params.ref, scrollY: Math.round((document.scrollingElement || document.documentElement).scrollTop) }; }
-  if ((!visible(el) && !(method === 'upload' && el.matches('input[type=file]'))) || el.disabled) throw new Error('ELEMENT_UNAVAILABLE: element is hidden or disabled');
+  if ((!visible(el) && !(method === 'upload' && el.matches('input[type=file]'))) || el.matches(':disabled')) throw new Error('ELEMENT_UNAVAILABLE: element is hidden or disabled');
   if (method === 'locate') {
     // Where a real pointer should land: the element's centre, brought on screen first, in CSS pixels of this frame.
     let box = el.getBoundingClientRect();
@@ -201,14 +201,28 @@ export function domCommand(method, params) {
     el.dispatchEvent(new Event('change', { bubbles: true }));
     return { attached: params.files.map(f => ({ name: f.name })), bytes: total, origin: location.origin, eventType: 'DOM' };
   }
-  const activate = (node, init) => {
-    if (!node.isConnected) throw new Error('ELEMENT_CHANGED: pointer events ran but the target was removed before click; an earlier handler may have acted. Inspect the page before retrying.');
-    // .click() creates a keyboard/programmatic-style event (detail 0, coordinates 0, no mouse pointer identity).
-    // Complete an explicit pointer sequence with the same mouse and coordinates; keep native activation and cancellation.
-    if (init) return node.dispatchEvent(new PointerEvent('click', { ...init, detail: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
-    // A fill's single activation still uses native HTML behavior; SVG/MathML have no .click().
-    return typeof node.click === 'function' ? node.click()
-      : node.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true, view: window, button: 0 }));
+  // A fill's single activation keeps native HTML behaviour; SVG/MathML have no .click().
+  const activate = node => typeof node.click === 'function' ? node.click()
+    : node.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true, view: window, button: 0 }));
+  // One press as a person's mouse makes it: over, down, up, then click, from one pointer at one whole-pixel point.
+  // Chromium reports mouse and click coordinates in whole pixels, so a fractional centre would not match its own press.
+  // Many apps act on pointerdown or mousedown (Slack's sidebar, X's composer), and some only accept a click that matches
+  // the press (Reddit's flair picker). These are still untrusted DOM events, never impersonated input.
+  const POINTER = { pointerId: 1, pointerType: 'mouse', isPrimary: true };
+  const centre = node => { const box = node.getBoundingClientRect(); return { clientX: Math.floor(box.left + box.width / 2), clientY: Math.floor(box.top + box.height / 2), bubbles: true, cancelable: true, composed: true, view: window, button: 0 }; };
+  const pressDownUp = (spot, at) => {
+    spot.dispatchEvent(new PointerEvent('pointerover', { ...at, buttons: 0, ...POINTER })); spot.dispatchEvent(new MouseEvent('mouseover', { ...at, buttons: 0 }));
+    spot.dispatchEvent(new PointerEvent('pointerdown', { ...at, buttons: 1, ...POINTER })); spot.dispatchEvent(new MouseEvent('mousedown', { ...at, buttons: 1, detail: 1 }));
+    spot.dispatchEvent(new PointerEvent('pointerup', { ...at, buttons: 0, ...POINTER })); spot.dispatchEvent(new MouseEvent('mouseup', { ...at, buttons: 0, detail: 1 }));
+  };
+  const clickEvent = at => new PointerEvent('click', { ...at, buttons: 0, detail: 1, ...POINTER });
+  // After the press, where the click goes. Like a browser: to the pressed node if it is still inside the reference, else
+  // to the reference itself (the page replaced an icon inside a button). Nothing when the reference is gone, or when
+  // the control disabled itself during the press (a browser sends no click to a disabled control).
+  const receiver = (ref, spot) => {
+    if (!ref.isConnected) return null;
+    const node = spot.isConnected && ref.contains(spot) ? spot : ref;
+    return node.closest(':disabled') ? 'disabled' : node;
   };
   if (method === 'click') {
     const anchor = el.closest('a[href]');
@@ -224,9 +238,9 @@ export function domCommand(method, params) {
         if (!event.defaultPrevented) openUrl = anchor.href;
         event.preventDefault();
       };
-      const click = new MouseEvent('click', { bubbles: true, cancelable: true, composed: true, view: window });
+      const at = centre(el), click = clickEvent(at);
       window.addEventListener('click', intercept);
-      try { el.dispatchEvent(click); }
+      try { pressDownUp(el, at); if (el.isConnected) el.dispatchEvent(click); }
       finally {
         window.removeEventListener('click', intercept);
         if (originalTarget === null) anchor.removeAttribute('target');
@@ -235,17 +249,14 @@ export function domCommand(method, params) {
       return openUrl ? { openUrl } : { clicked: params.ref };
     }
     if (el.form && el.matches('button:not([type]), button[type=submit], input[type=submit], input[type=image]') && otherWindow(el.form, el)) throw new Error('NEW_WINDOW_FORM: this form submits into another window or tab, which is unsupported');
-    // Many apps act on pointerdown or mousedown, not click (Slack's sidebar, X's composer buttons), so send the whole
-    // press as a person's click would: over, down, up, then click. These are still DOM events, not trusted input.
     // A real click lands on the innermost element under the pointer, and apps often listen there (a label or link inside a
-    // row), not on the row. So the events start at the element at the centre point when it is inside the reference.
-    const box = el.getBoundingClientRect(), at = { clientX: box.left + box.width / 2, clientY: box.top + box.height / 2, bubbles: true, cancelable: true, composed: true, view: window, button: 0 };
-    const hit = document.elementFromPoint(at.clientX, at.clientY), spot = hit && el.contains(hit) ? hit : el;
-    const pointer = (type, buttons) => spot.dispatchEvent(new PointerEvent(type, { ...at, buttons, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
-    pointer('pointerover', 0); spot.dispatchEvent(new MouseEvent('mouseover', { ...at, buttons: 0 }));
-    pointer('pointerdown', 1); spot.dispatchEvent(new MouseEvent('mousedown', { ...at, buttons: 1, detail: 1 }));
-    pointer('pointerup', 0); spot.dispatchEvent(new MouseEvent('mouseup', { ...at, buttons: 0, detail: 1 }));
-    activate(spot, { ...at, buttons: 0 }); return { clicked: params.ref, eventType: 'DOM', trusted: false };
+    // row), not on the row. So the press starts at the element at the centre point when it is inside the reference.
+    const at = centre(el), hit = document.elementFromPoint(at.clientX, at.clientY), spot = hit && el.contains(hit) ? hit : el;
+    pressDownUp(spot, at);
+    const to = receiver(el, spot);
+    if (!to) throw new Error('ELEMENT_CHANGED: the press was sent but the page removed the element before the click; an earlier handler may have acted. Inspect the page before retrying.');
+    if (to === 'disabled') return { clicked: params.ref, eventType: 'DOM', trusted: false, activated: false, note: 'The control disabled itself during the press, so no click followed, as in a browser. The page may already have acted.' };
+    to.dispatchEvent(clickEvent(at)); return { clicked: params.ref, eventType: 'DOM', trusted: false };
   }
   if (method === 'hover') {
     // Opens menus and tooltips that listen for the pointer. These are DOM events, not a real pointer.
@@ -277,11 +288,11 @@ export function domCommand(method, params) {
     const owner = document.getElementById(control.getAttribute('aria-controls') || control.getAttribute('aria-owns') || '');
     return [...(owner || document).querySelectorAll('[role=option]')].filter(option => option.getClientRects().length && option.getAttribute('aria-disabled') !== 'true');
   };
+  // Opening a dropdown or choosing an option: the same press. An option that acts on mousedown and closes its list is
+  // gone by the click; the choice is already made, so that is not an error.
   const press = target => {
-    const box = target.getBoundingClientRect(), at = { clientX: box.left + box.width / 2, clientY: box.top + box.height / 2, bubbles: true, cancelable: true, composed: true, view: window, button: 0 };
-    target.dispatchEvent(new PointerEvent('pointerdown', { ...at, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true })); target.dispatchEvent(new MouseEvent('mousedown', { ...at, buttons: 1, detail: 1 }));
-    target.dispatchEvent(new PointerEvent('pointerup', { ...at, buttons: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true })); target.dispatchEvent(new MouseEvent('mouseup', { ...at, buttons: 0, detail: 1 }));
-    activate(target, { ...at, buttons: 0 });
+    const at = centre(target); pressDownUp(target, at);
+    const to = receiver(target, target); if (to && to !== 'disabled') to.dispatchEvent(clickEvent(at));
   };
   // Wait up to a second for the options, then click the one whose label matches (exactly, ignoring case; else the only
   // one that contains the text). open: press the control first. required: refuse when nothing matches.

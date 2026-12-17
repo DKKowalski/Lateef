@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { activityRows } from '../extension/activity.js';
+import { activityRows, sessionLabels } from '../extension/activity.js';
 
 const sessions = [{ id: 'a', name: 'claude-code' }, { id: 'b', name: 'codex' }];
 const now = 1_000_000;
@@ -20,4 +20,10 @@ test('a quiet client counts its tabs, and one with none says so', () => {
 test('one tab reads as singular', () => {
   const rows = activityRows({ sessions: [sessions[0]], records: { 5: { sessionId: 'a', created: true } }, last: {}, now });
   assert.equal(rows[0].line, '1 tab, idle');
+});
+
+test('two sessions of the same client are told apart, in connection order', () => {
+  const twins = [{ id: 'a', name: 'claude-code' }, { id: 'b', name: 'codex' }, { id: 'c', name: 'claude-code' }];
+  assert.deepEqual(sessionLabels(twins), { a: 'claude-code (1)', b: 'codex', c: 'claude-code (2)' });
+  assert.deepEqual(activityRows({ sessions: twins, records: {}, last: {}, now }).map(row => row.name), ['claude-code (1)', 'codex', 'claude-code (2)']);
 });

@@ -8,9 +8,19 @@ export const doing = method => WORDS[method] || 'Working';
 const BUSY_FOR = 60_000;
 const host = url => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
 
+// Two sessions of one client (two Claude Code windows) share a name; number them in connection order so they can be told apart.
+export function sessionLabels(sessions) {
+  const total = {}, seen = {}, labels = {};
+  for (const { name } of sessions) total[name] = (total[name] || 0) + 1;
+  for (const { id, name } of sessions) labels[id] = total[name] > 1 ? `${name} (${seen[name] = (seen[name] || 0) + 1})` : name;
+  return labels;
+}
+
 // sessions: the broker's clients; records: Tab Custody's ownership records; last: sessionId → { method, url, at }.
 export function activityRows({ sessions, records, last, now }) {
-  return sessions.map(({ id, name }) => {
+  const labels = sessionLabels(sessions);
+  return sessions.map(({ id }) => {
+    const name = labels[id];
     const tabs = Object.values(records).filter(record => record.sessionId === id).length, recent = last[id];
     const active = !!recent && now - recent.at < BUSY_FOR, where = active ? host(recent.url) : '';
     const line = active ? doing(recent.method) + (where ? ' on ' + where : '') : tabs ? `${tabs} ${tabs === 1 ? 'tab' : 'tabs'}, idle` : 'No tabs yet';
