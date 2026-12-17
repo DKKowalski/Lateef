@@ -207,12 +207,25 @@ export function domCommand(method, params) {
   // One press as a person's mouse makes it: over, down, up, then click, from one pointer at one whole-pixel point.
   // Chromium reports mouse and click coordinates in whole pixels, so a fractional centre would not match its own press.
   // Many apps act on pointerdown or mousedown (Slack's sidebar, X's composer), and some only accept a click that matches
-  // the press (Reddit's flair picker). These are still untrusted DOM events, never impersonated input.
+  // the press. These are still untrusted DOM events, never impersonated input.
   const POINTER = { pointerId: 1, pointerType: 'mouse', isPrimary: true };
   const centre = node => { const box = node.getBoundingClientRect(); return { clientX: Math.floor(box.left + box.width / 2), clientY: Math.floor(box.top + box.height / 2), bubbles: true, cancelable: true, composed: true, view: window, button: 0 }; };
+  // A real mousedown that the page does not cancel moves focus: to the nearest focusable node around the pointer, or off
+  // everything when there is none. Some forms read the focused element to learn which button submitted them (Reddit's
+  // flair "Add" and "Post" do), so a press that leaves focus behind is ignored there. The walk follows the flat tree.
+  const focusable = node => node instanceof HTMLElement || node instanceof SVGElement
+    ? !node.matches(':disabled') && (node.tabIndex >= 0 || node.hasAttribute('tabindex') || node.isContentEditable === true) : false;
+  const flatParent = node => node.assignedSlot || node.parentElement || (node.parentNode instanceof ShadowRoot ? node.parentNode.host : null);
+  const deepActive = () => { let active = document.activeElement; while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement; return active; };
+  const focusPressed = spot => {
+    let node = spot; while (node && !focusable(node)) node = flatParent(node);
+    if (node) { if (deepActive() !== node) node.focus({ preventScroll: true, focusVisible: false }); return; }
+    const active = deepActive(); if (active && active !== document.body) active.blur();
+  };
   const pressDownUp = (spot, at) => {
     spot.dispatchEvent(new PointerEvent('pointerover', { ...at, buttons: 0, ...POINTER })); spot.dispatchEvent(new MouseEvent('mouseover', { ...at, buttons: 0 }));
-    spot.dispatchEvent(new PointerEvent('pointerdown', { ...at, buttons: 1, ...POINTER })); spot.dispatchEvent(new MouseEvent('mousedown', { ...at, buttons: 1, detail: 1 }));
+    spot.dispatchEvent(new PointerEvent('pointerdown', { ...at, buttons: 1, ...POINTER }));
+    if (spot.dispatchEvent(new MouseEvent('mousedown', { ...at, buttons: 1, detail: 1 })) && spot.isConnected) focusPressed(spot);
     spot.dispatchEvent(new PointerEvent('pointerup', { ...at, buttons: 0, ...POINTER })); spot.dispatchEvent(new MouseEvent('mouseup', { ...at, buttons: 0, detail: 1 }));
   };
   const clickEvent = at => new PointerEvent('click', { ...at, buttons: 0, detail: 1, ...POINTER });

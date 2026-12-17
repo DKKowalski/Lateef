@@ -1,10 +1,16 @@
 # Changelog
 
+## 0.2.0-beta.17
+
+Upgrading: update the companion and the extension together. Chrome Web Store installs update by themselves; for an unpacked install, replace the files in the folder Chrome already loads (`npx lateef@0.2.0-beta.17 extension --full <that folder>`) and click reload on Lateef at chrome://extensions. Then close your AI clients and run `npx lateef@latest stop` so the next session starts the new companion.
+
+- `browser_click` moves focus the way a real mouse press does: to the pressed control (or the nearest focusable element around it), or off everything when nothing there can take focus. A page that cancels mousedown keeps its focus. Some forms work out which button submitted them from the focused element rather than from the click. Reddit's post composer is one: its flair "Add" and its "Post" button ignored Lateef's click because focus stayed on the previous control. Tested live on Reddit's flair dialog: with the old click, "Add" did nothing; with the beta.17 press, the flair was applied. The clicks are still untrusted DOM events.
+
 ## 0.2.0-beta.16
 
 Upgrading: update the companion and the extension together. Chrome Web Store installs update by themselves; for an unpacked install, replace the files in the folder Chrome already loads (`npx lateef@0.2.0-beta.16 extension --full <that folder>`) and click reload on Lateef at chrome://extensions. Then close your AI clients and run `npx lateef@latest stop` so the next session starts the new companion.
 
-- `browser_click` finishes its press with a click from the same mouse: the same pointer, the same whole-pixel position and a click count of 1. Before, the last click looked like a keyboard-style click with no position, and controls that check the click matches the press (such as Reddit's flair picker) ignored it. Links that open in another tab get the same press. Clicks are still untrusted DOM events; nothing impersonates real input.
+- `browser_click` finishes its press with a click from the same mouse: the same pointer, the same whole-pixel position and a click count of 1. Before, the last click looked like a keyboard-style click with no position, and controls that check the click matches the press ignored it. (This entry first named Reddit's flair picker; testing on Reddit showed its cause was focus, fixed in beta.17.) Links that open in another tab get the same press. Clicks are still untrusted DOM events; nothing impersonates real input.
 - A control that disables itself while being pressed gets no click, as in a browser, and `browser_click` answers `activated: false` instead of risking a second submission. Controls disabled by a surrounding `<fieldset>` count as disabled.
 - If the page removes the element while it is being pressed, `browser_click` fails with `ELEMENT_CHANGED` and warns that the page may already have acted. If the page only replaces something inside it (an icon in a button), the click goes to the element, as a browser's would.
 - A dropdown option that picks itself on mousedown and closes its list is reported as chosen.

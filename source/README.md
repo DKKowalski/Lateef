@@ -15,7 +15,7 @@ An independent MIT-licensed Chrome extension and local MCP companion. Pair one e
 | **Raw remote debugging (`--autoConnect`)** | Exposes your entire signed-in Chrome profile (every open tab, cookie, and session) over CDP. |
 | **Lateef** | Uses your real signed-in Chrome across *all* your agents/accounts, scoped strictly to per-session background tabs, with zero `debugger` permission in the standard build. |
 
-**0.2.0-beta.16 — developer beta.** The companion is on npm as `lateef` and the standard extension is on the [Chrome Web Store](https://chromewebstore.google.com/detail/lateef/achabmpneemhffpmhhkhdcahmdbeango). macOS has everyday use; Linux and Windows pass the automated tests.
+**0.2.0-beta.17 — developer beta.** The companion is on npm as `lateef` and the standard extension is on the [Chrome Web Store](https://chromewebstore.google.com/detail/lateef/achabmpneemhffpmhhkhdcahmdbeango). macOS has everyday use; Linux and Windows pass the automated tests.
 
 **Measured.** On three small tasks, five runs each, Claude Code with Lateef used 38–53% fewer tokens than Claude Code with Claude in Chrome and finished in 28–43% of the time; all 45 runs were correct. Tasks, setup, limits and every raw run: [benchmarks/2026-12-02](https://github.com/DKKowalski/Lateef/tree/main/source/benchmarks/2026-12-02).
 

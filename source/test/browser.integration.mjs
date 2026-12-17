@@ -49,7 +49,10 @@ test('real unpacked extension: background DOM workflow, MCP stdio, isolation and
 <button id="replace" style="position:absolute;left:0;top:200px" onmousedown="this.replaceWith(this.cloneNode(true))">Replace during press</button>
 <button id="lock" style="position:absolute;left:0;top:250px">Lock on press</button>
 <button id="star" style="position:absolute;left:0;top:300px;width:60px;height:40px" aria-label="Star"><span id="icon" style="display:block;width:60px;height:40px">*</span></button>
-<button id="colour" role="combobox" aria-controls="colours" style="position:absolute;left:0;top:350px">Colour</button><output id="picked" style="position:absolute;left:200px;top:350px"></output></main>
+<button id="colour" role="combobox" aria-controls="colours" style="position:absolute;left:0;top:350px">Colour</button><output id="picked" style="position:absolute;left:200px;top:350px"></output>
+<flair-form id="flair-form" style="position:absolute;left:0;top:450px;display:block"></flair-form><output id="applied" style="position:absolute;left:300px;top:450px">Applied 0</output>
+<input id="note" aria-label="Note" style="position:absolute;left:0;top:520px"><button id="keep" style="position:absolute;left:200px;top:520px">Keep focus</button>
+<div id="plain" role="button" style="position:absolute;left:0;top:560px">Plain text</div></main>
 <script>
 window.__events = []; window.__lock = { downs: 0, clicks: 0 }; window.__starClicks = 0; let down = null, count = 0;
 const commit = document.getElementById('commit');
@@ -72,6 +75,15 @@ colour.addEventListener('click', () => {
     li.addEventListener('mousedown', () => { document.getElementById('picked').textContent = name; list.remove(); }); list.append(li); }
   document.querySelector('main').append(list);
 });
+// Like Reddit's form element: the submitter is the focused element, not the click target, as after a real press.
+customElements.define('flair-form', class extends HTMLElement { connectedCallback() {
+  const root = this.attachShadow({ mode: 'open' });
+  root.innerHTML = '<label><input type="radio" name="flair" id="pick">Pick</label> <button id="apply">Add</button>';
+  root.addEventListener('click', e => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+    if (a instanceof HTMLButtonElement && a.type === 'submit') { e.preventDefault(); document.getElementById('applied').textContent = 'Applied ' + ++window.__applied; } });
+} });
+window.__applied = 0;
+document.getElementById('keep').addEventListener('mousedown', e => e.preventDefault());
 </script>`); return;
     }
     if (req.url === '/svg') {
@@ -469,6 +481,23 @@ document.getElementById('country').addEventListener('change', e => { picked.text
   const picked = await call('browser_fill', { tabId: pointerTab.tabId, ref: pointerRef('Colour'), value: 'Blue' });
   assert.equal(picked.chose, 'Blue', 'an option that selects on mousedown and closes its list still reports the choice');
   assert.equal(await pointerPage.locator('#picked').textContent(), 'Blue');
+  // A press moves focus as a real one does: to the pressed control, unless the page cancels mousedown; text drops focus.
+  const deepFocus = () => pointerPage.evaluate(() => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; return a.id || a.tagName; });
+  const focusNodes = (await call('browser_snapshot', { tabId: pointerTab.tabId })).nodes, focusRef = name => focusNodes.find(n => n.name === name).ref;
+  await pointerPage.evaluate(() => document.getElementById('flair-form').shadowRoot.getElementById('pick').focus());
+  await call('browser_click', { tabId: pointerTab.tabId, ref: focusRef('Add') });
+  assert.equal(await pointerPage.locator('#applied').textContent(), 'Applied 1', 'a form that takes its submitter from focus accepts the click');
+  assert.equal(await deepFocus(), 'apply');
+  await pointerPage.locator('#note').focus();
+  await pointerPage.getByRole('button', { name: 'Keep focus' }).click();
+  assert.equal(await deepFocus(), 'note', 'native: a cancelled mousedown keeps focus');
+  await call('browser_click', { tabId: pointerTab.tabId, ref: focusRef('Keep focus') });
+  assert.equal(await deepFocus(), 'note', 'a cancelled mousedown keeps focus where it was');
+  await pointerPage.locator('#plain').click();
+  assert.equal(await deepFocus(), 'BODY', 'native: pressing an unfocusable element drops focus');
+  await pointerPage.locator('#note').focus();
+  const plainRef = focusNodes.find(n => n.name === 'Plain text')?.ref; assert.ok(plainRef, 'the unfocusable div button has a reference');
+  await call('browser_click', { tabId: pointerTab.tabId, ref: plainRef }); assert.equal(await deepFocus(), 'BODY', 'pressing an unfocusable element drops focus, as natively');
   await call('browser_tabs', { action: 'close', tabId: pointerTab.tabId });
   // Clicking an icon-only button, submit button, link, label or SVG ref must fire one click and keep native activation.
   const svg = await call('browser_tabs', { action: 'new', url: fixture + 'svg' });
